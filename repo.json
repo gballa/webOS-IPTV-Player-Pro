@@ -6,14 +6,14 @@
       "version": "1.0.0",
       "type": "web",
       "title": "The IPTV Player PRO",
-      "appDescription": "The IPTV Player PRO - High-performance, production-ready IPTV player for LG webOS TVs (webOS 4.0 through webOS 26). Features 10-foot remote navigation, native 4K HDR10/Dolby Vision pipeline, EPG, Xtream Codes, Live DVR, and LAN companion.",
+      "appDescription": "The IPTV Player PRO - Production-ready 10-foot IPTV and VOD player for LG webOS TVs (webOS 4.0 through webOS 26+). Features spatial remote navigation, Easy/Classic Home modes, 4-engine 4K HDR10/Dolby Vision playback with stall recovery, EPG, Xtream Codes, 10-language i18n, Smart DNS/anti-block, and LAN QR companion.",
       "iconUri": "assets/icon.png",
-      "manifestUrl": "https://raw.githubusercontent.com/theiptvplayer/repo/main/apps.json",
+      "manifestUrl": "https://raw.githubusercontent.com/gballa/webOS-IPTV-Player-Pro/main/repo.json",
       "ipkUrl": "com.theiptvplayerpro.app_1.0.0_all.ipk",
-      "sourceUrl": "https://github.com/theiptvplayer/the-iptv-player-pro",
+      "sourceUrl": "https://github.com/gballa/webOS-IPTV-Player-Pro",
       "rootRequired": false,
       "category": "Media",
-      "supportUrl": "https://github.com/theiptvplayer/the-iptv-player-pro/issues"
+      "supportUrl": "https://github.com/gballa/webOS-IPTV-Player-Pro/issues"
     }
   ]
 }

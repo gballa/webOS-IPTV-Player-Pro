@@ -1,6 +1,6 @@
 {
-  "name": "webOS IPTV Player Pro",
-  "description": "Production-ready, high-performance IPTV player for LG webOS TVs featuring 10-foot spatial navigation, native 4K/HDR engine, EPG, Xtream Codes, and Live DVR.",
+  "name": "The IPTV Player PRO",
+  "description": "Production-ready 10-foot IPTV and VOD streaming application for LG webOS Smart TVs (webOS 4.0 to 26+). Features first-run playlist onboarding, Easy (Smarters-style) and Classic Home layouts, 4-engine 4K/HDR playback with 3-stage stall recovery, EPG with catch-up, Xtream Codes & M3U streaming parser, 10-language i18n, Smart DNS/anti-block proxy, and LAN QR companion.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
