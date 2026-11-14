@@ -1,5 +1,5 @@
 {
-  "name": "com.theiptvplayer.pro.service",
+  "name": "com.theiptvplayerpro.app.service",
   "version": "1.0.0",
   "description": "Background LAN companion & EPG refresher service for The IPTV Player PRO",
   "main": "service.js"

@@ -1,4 +1,7 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
+
+/** Hard ceiling on mounted item DOM nodes for low-end webOS 4.0 hardware */
+export const MAX_VIRTUAL_DOM_NODES = 15;
 
 interface VirtualListProps<T> {
   items: T[];
@@ -7,8 +10,10 @@ interface VirtualListProps<T> {
   renderItem: (item: T, index: number, isFocused: boolean) => React.ReactNode;
   focusedIndex?: number;
   overscan?: number;
+  maxDomNodes?: number;
   className?: string;
   onScroll?: (scrollTop: number) => void;
+  onScrollEnd?: (scrollTop: number) => void;
   getItemKey?: (item: T, index: number) => string;
 }
 
@@ -18,14 +23,19 @@ export function VirtualList<T>({
   viewportHeight: propViewportHeight,
   renderItem,
   focusedIndex = 0,
-  overscan = 4,
+  overscan = 2,
+  maxDomNodes = MAX_VIRTUAL_DOM_NODES,
   className = '',
   getItemKey,
   onScroll,
+  onScrollEnd,
 }: VirtualListProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const scrollTopRef = useRef(0);
   const [containerHeight, setContainerHeight] = useState<number>(() => propViewportHeight || 600);
+  const rafRef = useRef<number | null>(null);
+  const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const updateSize = () => {
@@ -41,10 +51,52 @@ export function VirtualList<T>({
     return () => window.removeEventListener('resize', updateSize);
   }, []);
 
+  // Defer post-scroll work until scrolling finishes (native scrollend + fallback for webOS 4.0)
+  useEffect(() => {
+    const scroller = containerRef.current;
+    if (!scroller) return;
+
+    const handleScrollEndEvent = () => {
+      const finalScrollTop = scroller.scrollTop;
+      setScrollTop(finalScrollTop);
+      if (onScrollEnd) {
+        onScrollEnd(finalScrollTop);
+      }
+    };
+
+    scroller.addEventListener('scrollend', handleScrollEndEvent);
+
+    let fallbackScrollListener: (() => void) | null = null;
+    if (!('onscrollend' in window)) {
+      fallbackScrollListener = () => {
+        if (scrollEndTimerRef.current) {
+          clearTimeout(scrollEndTimerRef.current);
+        }
+        scrollEndTimerRef.current = setTimeout(() => {
+          scroller.dispatchEvent(new CustomEvent('scrollend'));
+        }, 100);
+      };
+      scroller.addEventListener('scroll', fallbackScrollListener, { passive: true });
+    }
+
+    return () => {
+      scroller.removeEventListener('scrollend', handleScrollEndEvent);
+      if (fallbackScrollListener) {
+        scroller.removeEventListener('scroll', fallbackScrollListener);
+      }
+      if (scrollEndTimerRef.current) {
+        clearTimeout(scrollEndTimerRef.current);
+      }
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, [onScrollEnd]);
+
   const activeViewportHeight = containerHeight || propViewportHeight || 600;
   const totalHeight = items.length * itemHeight;
 
-  // Auto-scroll container when focused index changes
+  // Auto-scroll container when focused index changes (updates scrollTopRef to skip redundant onScroll rAF render)
   useEffect(() => {
     if (focusedIndex >= 0 && containerRef.current) {
       const targetTop = focusedIndex * itemHeight;
@@ -52,31 +104,66 @@ export function VirtualList<T>({
       const viewBottom = currentScroll + activeViewportHeight;
 
       if (targetTop < currentScroll) {
+        scrollTopRef.current = targetTop;
         containerRef.current.scrollTop = targetTop;
+        setScrollTop(targetTop);
       } else if (targetTop + itemHeight > viewBottom) {
-        containerRef.current.scrollTop = targetTop + itemHeight - activeViewportHeight;
+        const nextScroll = targetTop + itemHeight - activeViewportHeight;
+        scrollTopRef.current = nextScroll;
+        containerRef.current.scrollTop = nextScroll;
+        setScrollTop(nextScroll);
       }
     }
   }, [focusedIndex, itemHeight, activeViewportHeight]);
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const st = e.currentTarget.scrollTop;
-    setScrollTop(st);
-    if (onScroll) {
-      onScroll(st);
-    }
-  };
+  const handleScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      const st = e.currentTarget.scrollTop;
+      if (Math.abs(st - scrollTopRef.current) < 1) {
+        return;
+      }
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+      rafRef.current = requestAnimationFrame(() => {
+        scrollTopRef.current = st;
+        setScrollTop(st);
+        if (onScroll) {
+          onScroll(st);
+        }
+        rafRef.current = null;
+      });
+    },
+    [onScroll]
+  );
 
-  const startIndex = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
-  const endIndex = Math.min(items.length - 1, Math.ceil((scrollTop + activeViewportHeight) / itemHeight) + overscan);
+  const safeItemHeight = Math.max(1, itemHeight);
+  const cappedLimit = Math.min(MAX_VIRTUAL_DOM_NODES, Math.max(1, maxDomNodes));
+
+  let startIndex = Math.max(0, Math.floor(scrollTop / safeItemHeight) - overscan);
+  let endIndex = Math.min(
+    items.length - 1,
+    Math.ceil((scrollTop + activeViewportHeight) / safeItemHeight) + overscan
+  );
+
+  // Strictly enforce <= 15 DOM nodes while keeping focusedIndex in the active window
+  if (endIndex - startIndex + 1 > cappedLimit) {
+    if (focusedIndex >= startIndex && focusedIndex <= endIndex) {
+      const half = Math.floor(cappedLimit / 2);
+      startIndex = Math.max(0, Math.min(focusedIndex - half, items.length - cappedLimit));
+      endIndex = Math.min(items.length - 1, startIndex + cappedLimit - 1);
+    } else {
+      endIndex = Math.min(items.length - 1, startIndex + cappedLimit - 1);
+    }
+  }
 
   const visibleItems = [];
   for (let i = startIndex; i <= endIndex; i++) {
-    if (items[i]) {
+    if (items[i] !== undefined) {
       visibleItems.push({
         item: items[i],
         index: i,
-        offsetTop: i * itemHeight,
+        offsetTop: i * safeItemHeight,
       });
     }
   }
@@ -85,8 +172,9 @@ export function VirtualList<T>({
     <div
       ref={containerRef}
       onScroll={handleScroll}
+      data-virtual-dom-nodes={visibleItems.length}
       className={`overflow-y-auto relative w-full h-full ${className}`}
-      style={{ contain: 'strict' }}
+      style={{ contain: 'strict', willChange: 'scroll-position' }}
     >
       <div style={{ height: totalHeight, width: '100%', position: 'relative' }}>
         {visibleItems.map(({ item, index, offsetTop }) => {
@@ -99,7 +187,7 @@ export function VirtualList<T>({
                 top: offsetTop,
                 left: 0,
                 right: 0,
-                height: itemHeight,
+                height: safeItemHeight,
               }}
             >
               {renderItem(item, index, index === focusedIndex)}

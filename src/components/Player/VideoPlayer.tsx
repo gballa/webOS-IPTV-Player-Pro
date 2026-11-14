@@ -10,6 +10,7 @@ import { SleepTimerOverlay } from './SleepTimerOverlay';
 import { PinEntryModal } from '../Common/PinEntryModal';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { AlertCircle, RefreshCw } from 'lucide-react';
+import { useTranslation } from '../../i18n';
 
 interface VideoPlayerProps {
   channel: Channel;
@@ -44,6 +45,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onSetSleepTimer,
   onCancelSleepTimer,
 }) => {
+  const { t } = useTranslation();
   const videoRef = useRef<HTMLVideoElement>(null);
   const engineRef = useRef<PlaybackEngine | null>(null);
 
@@ -68,21 +70,59 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isQuickPickerOpen, setIsQuickPickerOpen] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
-  // Direct Number Dialing
-  const [numberBuffer, setNumberBuffer] = useState('');
+  // Timers & Throttling
   const numberTimeoutRef = useRef<any>(null);
   const osdTimerRef = useRef<any>(null);
+  const recoveryTimerRef = useRef<any>(null);
+  const lastTimeUpdateRef = useRef<number>(0);
+  const isFirstStreamRef = useRef<boolean>(true);
+  const initialUrlRef = useRef<string>(channel.streamUrl);
 
-  // Reset & show OSD with 5-second auto-hide
+  // Direct Number Dialing
+  const [numberBuffer, setNumberBuffer] = useState('');
+
+  // Reset & show OSD with 4.5-second auto-hide & instant playhead sync
   const triggerOsd = useCallback(() => {
     setIsOsdVisible(true);
+    if (videoRef.current) {
+      const cur = videoRef.current.currentTime;
+      const dur = videoRef.current.duration;
+      setCurrentTime(cur);
+      setDuration(isNaN(dur) ? 0 : dur);
+      if (!isFinite(dur) || dur === 0) {
+        setIsLive(true);
+      }
+    }
     clearTimeout(osdTimerRef.current);
     osdTimerRef.current = setTimeout(() => {
       setIsOsdVisible(false);
-    }, 5000);
+    }, 4500);
   }, []);
 
-  // Initialize playback engine
+  // Channel Step Handlers
+  const handleNextChannel = useCallback(() => {
+    if (channels.length === 0) return;
+    const currentIdx = channels.findIndex((c) => c.id === channel.id);
+    const nextIdx = (currentIdx + 1) % channels.length;
+    onChannelChange(channels[nextIdx]);
+    triggerOsd();
+  }, [channels, channel.id, onChannelChange, triggerOsd]);
+
+  const handlePrevChannel = useCallback(() => {
+    if (channels.length === 0) return;
+    const currentIdx = channels.findIndex((c) => c.id === channel.id);
+    const prevIdx = (currentIdx - 1 + channels.length) % channels.length;
+    onChannelChange(channels[prevIdx]);
+    triggerOsd();
+  }, [channels, channel.id, onChannelChange, triggerOsd]);
+
+  const handleNextChannelRef = useRef<() => void>(handleNextChannel);
+  handleNextChannelRef.current = handleNextChannel;
+
+  // Keep latest streamUrl in ref for engine-config re-init without putting streamUrl in deps
+  initialUrlRef.current = channel.streamUrl;
+
+  // Initialize persistent PlaybackEngine (only when engine type or recovery attempts config changes)
   useEffect(() => {
     if (!videoRef.current) return;
 
@@ -99,11 +139,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setSubtitleTracks(sTracks);
         },
         onAutoRecoveryAttempt: (attempt, max, action) => {
-          setRecoveryNotice(`Watchdog: Auto-recovery attempt ${attempt}/${max} (${action})`);
-          setTimeout(() => setRecoveryNotice(null), 4000);
+          setRecoveryNotice(t('player.watchdogToast', { attempt, max, action }));
+          clearTimeout(recoveryTimerRef.current);
+          recoveryTimerRef.current = setTimeout(() => setRecoveryNotice(null), 4000);
         },
         onRequestNextChannel: () => {
-          handleNextChannel();
+          handleNextChannelRef.current();
         },
       },
       {
@@ -117,16 +158,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     engine.attachVideo(videoRef.current);
     engineRef.current = engine;
 
-    // Load stream URL
-    engine.loadStream(channel.streamUrl);
+    // Load stream
+    setStatus('loading');
+    setErrorMessage(null);
+    engine.loadStream(initialUrlRef.current);
 
     return () => {
       engine.destroy();
       engineRef.current = null;
     };
-  }, [channel.streamUrl, settings.playerEngine, settings.autoRecoveryRetries]);
+  }, [settings.playerEngine, settings.autoRecoveryRetries, t]);
 
-  // Dynamically configure streaming behavior in real-time when buffer size or aggressive management changes
+  // Fast Channel Zapping: Reuse existing PlaybackEngine instance without recreation
+  useEffect(() => {
+    if (isFirstStreamRef.current) {
+      isFirstStreamRef.current = false;
+      return;
+    }
+    if (engineRef.current) {
+      setStatus('loading');
+      setErrorMessage(null);
+      engineRef.current.loadStream(channel.streamUrl);
+    }
+  }, [channel.streamUrl]);
+
+  // Instant Channel Zapping Feedback: Trigger OSD header whenever channel ID changes
+  useEffect(() => {
+    triggerOsd();
+  }, [channel.id, triggerOsd]);
+
+  // Dynamically configure buffer parameters in real-time
   useEffect(() => {
     if (engineRef.current) {
       engineRef.current.updateBufferConfig(
@@ -136,32 +197,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [settings.bufferSizeSec, settings.aggressiveBufferManagement]);
 
-  // Video time update
-  const handleTimeUpdate = () => {
-    if (videoRef.current) {
-      setCurrentTime(videoRef.current.currentTime);
-      const d = videoRef.current.duration;
-      setDuration(isNaN(d) ? 0 : d);
-      // If duration is infinite or 0, it's live
-      if (!isFinite(d) || d === 0) {
-        setIsLive(true);
+  // Cleanup ALL pending timers on unmount
+  useEffect(() => {
+    return () => {
+      clearTimeout(osdTimerRef.current);
+      clearTimeout(numberTimeoutRef.current);
+      clearTimeout(recoveryTimerRef.current);
+    };
+  }, []);
+
+  // Throttled timeupdate: Throttle to at most once per 2000ms when OSD is hidden to save CPU
+  const handleTimeUpdate = useCallback(() => {
+    if (!videoRef.current) return;
+    const now = performance.now();
+
+    if (!isOsdVisible) {
+      if (now - lastTimeUpdateRef.current < 2000) {
+        return;
       }
     }
-  };
 
-  const handleNextChannel = useCallback(() => {
-    const currentIdx = channels.findIndex(c => c.id === channel.id);
-    const nextIdx = (currentIdx + 1) % channels.length;
-    onChannelChange(channels[nextIdx]);
-    triggerOsd();
-  }, [channels, channel.id, onChannelChange, triggerOsd]);
-
-  const handlePrevChannel = useCallback(() => {
-    const currentIdx = channels.findIndex(c => c.id === channel.id);
-    const prevIdx = (currentIdx - 1 + channels.length) % channels.length;
-    onChannelChange(channels[prevIdx]);
-    triggerOsd();
-  }, [channels, channel.id, onChannelChange, triggerOsd]);
+    lastTimeUpdateRef.current = now;
+    const cur = videoRef.current.currentTime;
+    const dur = videoRef.current.duration;
+    setCurrentTime(cur);
+    setDuration(isNaN(dur) ? 0 : dur);
+    if (!isFinite(dur) || dur === 0) {
+      setIsLive(true);
+    }
+  }, [isOsdVisible]);
 
   // Parental Control State for Number Dialing
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
@@ -177,31 +241,46 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
 
   // Channel direct jump logic
-  const handleNumberInput = useCallback((digit: number) => {
-    setNumberBuffer((prev) => {
-      const updated = prev + digit.toString();
-      clearTimeout(numberTimeoutRef.current);
-      numberTimeoutRef.current = setTimeout(() => {
-        const targetNum = parseInt(updated, 10);
-        const match = channels.find(c => c.num === targetNum);
-        if (match) {
-          if (isCategoryLocked(match.group)) {
-            setPendingChannel(match);
-            setIsPinModalOpen(true);
-          } else {
-            onChannelChange(match);
+  const handleNumberInput = useCallback(
+    (digit: number) => {
+      setNumberBuffer((prev) => {
+        const updated = prev + digit.toString();
+        clearTimeout(numberTimeoutRef.current);
+        numberTimeoutRef.current = setTimeout(() => {
+          const targetNum = parseInt(updated, 10);
+          const match = channels.find((c) => c.num === targetNum);
+          if (match) {
+            if (isCategoryLocked(match.group)) {
+              setPendingChannel(match);
+              setIsPinModalOpen(true);
+            } else {
+              onChannelChange(match);
+            }
           }
-        }
-        setNumberBuffer('');
-      }, 1400);
-      return updated;
-    });
-  }, [channels, onChannelChange, isCategoryLocked]);
+          setNumberBuffer('');
+        }, 1400);
+        return updated;
+      });
+    },
+    [channels, onChannelChange, isCategoryLocked]
+  );
+
+  const togglePlay = useCallback(() => {
+    if (!videoRef.current) return;
+    if (videoRef.current.paused) {
+      videoRef.current.play().catch(() => {});
+      setStatus('playing');
+    } else {
+      videoRef.current.pause();
+      setStatus('paused');
+      setIsLive(false);
+    }
+  }, []);
 
   // Remote key handling
   useEffect(() => {
     const unsubscribe = globalRemote.subscribe((event: RemoteEvent) => {
-      // If modal is open, let Back key close modal
+      // Back key dismisses active modal or OSD immediately before exiting player
       if (event.action === 'BACK') {
         if (isInfoModalOpen) {
           setIsInfoModalOpen(false);
@@ -217,9 +296,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
         if (isOsdVisible) {
           setIsOsdVisible(false);
+          clearTimeout(osdTimerRef.current);
           return;
         }
-        // If nothing open, exit full player back to live browse
         onExitPlayer?.();
         return;
       }
@@ -235,7 +314,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return;
       }
       if (event.action === 'YELLOW') {
-        setIsInfoModalOpen(prev => !prev);
+        setIsInfoModalOpen((prev) => !prev);
         return;
       }
       if (event.action === 'BLUE') {
@@ -268,7 +347,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           handleNextChannel();
           break;
         case 'LEFT':
-          // Seek -10s
           if (videoRef.current) {
             videoRef.current.currentTime -= 10;
             setIsLive(false);
@@ -276,7 +354,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           triggerOsd();
           break;
         case 'RIGHT':
-          // Seek +10s
           if (videoRef.current) {
             videoRef.current.currentTime += 10;
           }
@@ -313,19 +390,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     onExitPlayer,
     onToggleFavorite,
     triggerOsd,
+    togglePlay,
   ]);
-
-  const togglePlay = () => {
-    if (!videoRef.current) return;
-    if (videoRef.current.paused) {
-      videoRef.current.play().catch(() => {});
-      setStatus('playing');
-    } else {
-      videoRef.current.pause();
-      setStatus('paused');
-      setIsLive(false);
-    }
-  };
 
   const handleSeek = (seconds: number) => {
     if (videoRef.current) {
@@ -348,7 +414,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       onClick={triggerOsd}
       className="relative w-full h-full bg-black overflow-hidden select-none cursor-default"
     >
-      {/* Native HTML5 <video> Element */}
+      {/* Native HTML5 <video> Hardware Surface */}
       <video
         ref={videoRef}
         onTimeUpdate={handleTimeUpdate}
@@ -357,46 +423,46 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         autoPlay
       />
 
-      {/* Buffering Spinner */}
+      {/* Sleek Top-Right Buffering Badge (No Scrim, Video Remains Unobstructed) */}
       {status === 'loading' || status === 'buffering' ? (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/40 backdrop-blur-xs pointer-events-none z-30">
+        <div className="absolute top-6 right-8 z-30 flex items-center space-x-2.5 px-4 py-2 rounded-full bg-black/85 border border-white/15 shadow-xl pointer-events-none">
           <div
-            className="w-16 h-16 rounded-full border-4 animate-spin"
+            className="w-4 h-4 rounded-full border-2 animate-spin shrink-0"
             style={{
               borderColor: 'var(--tv-accent-subtle)',
               borderTopColor: 'var(--tv-accent)',
             }}
-          ></div>
-          <span className="mt-4 text-xs font-bold uppercase tracking-widest text-[var(--tv-accent)]">
-            {status === 'loading' ? 'Tuning Stream...' : 'Buffering...'}
+          />
+          <span className="text-xs font-black uppercase tracking-wider text-[var(--tv-accent)] shrink-0">
+            {status === 'loading' ? t('player.tuningStream') : t('player.buffering')}
           </span>
         </div>
       ) : null}
 
-      {/* Error / Fallback Banner */}
+      {/* Error / Fallback Banner (Zero Backdrop Blur) */}
       {status === 'error' && (
-        <div className="absolute top-8 left-1/2 -translate-x-1/2 z-40 px-6 py-4 rounded-2xl bg-red-950/90 border border-red-500 text-white flex items-center space-x-3 shadow-2xl backdrop-blur-md">
+        <div className="absolute top-8 left-1/2 -translate-x-1/2 z-40 px-6 py-4 rounded-2xl bg-[#180a0a]/95 border border-red-500/80 text-white flex items-center space-x-3 shadow-2xl max-w-[90vw]">
           <AlertCircle className="w-6 h-6 text-red-400 shrink-0" />
-          <div>
-            <div className="text-sm font-bold">Stream Playback Error</div>
-            <div className="text-xs text-red-200">{errorMessage || 'Stream offline or inaccessible'}</div>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-bold truncate">{t('player.playbackErrorTitle')}</div>
+            <div className="text-xs text-red-200 truncate">{errorMessage || t('player.playbackErrorFallback')}</div>
           </div>
           <button
             onClick={() => engineRef.current?.loadStream(channel.streamUrl)}
-            className="px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-400 text-black text-xs font-bold flex items-center space-x-1"
+            className="tv-focusable px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-400 text-black text-xs font-bold flex items-center space-x-1 cursor-pointer shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Retry</span>
+            <span>{t('common.retry')}</span>
           </button>
         </div>
       )}
 
-      {/* Watchdog Auto Recovery Toast */}
+      {/* Watchdog Auto Recovery Toast (Zero Backdrop Blur) */}
       {recoveryNotice && (
         <div
-          className="absolute top-8 left-1/2 -translate-x-1/2 z-40 px-5 py-2.5 rounded-xl border text-xs font-semibold shadow-xl backdrop-blur-md animate-pulse"
+          className="absolute top-8 left-1/2 -translate-x-1/2 z-40 px-5 py-2.5 rounded-xl border text-xs font-semibold shadow-xl animate-pulse"
           style={{
-            backgroundColor: 'rgba(0, 0, 0, 0.85)',
+            backgroundColor: 'rgba(11, 14, 23, 0.95)',
             borderColor: 'var(--tv-accent)',
             color: 'var(--tv-accent)',
             boxShadow: '0 8px 30px var(--tv-accent-glow)',
@@ -409,7 +475,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Direct Channel Number Overlay */}
       <NumberOverlay inputBuffer={numberBuffer} />
 
-      {/* Sleep Timer Floating Overlay HUD & Imminent Expiration Warning */}
+      {/* Sleep Timer Floating Overlay HUD */}
       <SleepTimerOverlay
         remainingSeconds={sleepTimerRemainingSec ?? null}
         onSetTimerMinutes={onSetSleepTimer ?? (() => {})}
@@ -431,8 +497,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setPendingChannel(null);
         }}
         correctPin={settings.parentalPin || '0000'}
-        targetName={pendingChannel ? `#${pendingChannel.num} - ${pendingChannel.name} (${pendingChannel.group})` : 'Protected Channel'}
-        description="Enter your 4-digit security PIN to tune to this locked channel."
+        targetName={
+          pendingChannel
+            ? `#${pendingChannel.num} - ${pendingChannel.name} (${pendingChannel.group})`
+            : t('pin.protectedChannel')
+        }
+        description={t('pin.lockedChannelDesc')}
       />
 
       {/* On-Screen Display (OSD) */}

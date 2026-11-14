@@ -22,6 +22,103 @@ export interface ImdbMetadata {
 
 export class ImdbService {
   private static cache = new Map<string, ImdbMetadata | null>();
+  private static readonly MAX_CACHE_ENTRIES = 250;
+  private static metadataWorker: Worker | null = null;
+
+  private static setCacheBounded(key: string, val: ImdbMetadata | null) {
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    } else if (this.cache.size >= this.MAX_CACHE_ENTRIES) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.cache.delete(oldestKey);
+      }
+    }
+    this.cache.set(key, val);
+  }
+
+  /**
+   * Prunes the in-memory IMDb metadata LRU cache to free RAM on low-end webOS 4.0 TVs.
+   */
+  static pruneCache(maxRetained = 120): number {
+    let removed = 0;
+    while (this.cache.size > maxRetained) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.cache.delete(oldestKey);
+      removed++;
+    }
+    return removed;
+  }
+
+  /**
+   * Offloads batch filename/title cleaning and year/type extraction to a Web Worker.
+   */
+  static async cleanTitlesBatchOffThread(
+    items: Array<{ id: string; title: string; type: 'movie' | 'series' }>
+  ): Promise<Array<{ id: string; cleanTitle: string; year?: string; type: 'movie' | 'series' }>> {
+    if (typeof window !== 'undefined' && typeof Worker !== 'undefined' && items.length > 4) {
+      try {
+        if (!this.metadataWorker) {
+          const workerCode = `
+            self.onmessage = function(e) {
+              var list = e.data.items || [];
+              var out = [];
+              for (var i = 0; i < list.length; i++) {
+                var it = list[i];
+                var raw = it.title || '';
+                var ym = raw.match(/\\b(19\\d{2}|20\\d{2})\\b/);
+                var year = ym ? ym[1] : undefined;
+                var clean = raw
+                  .replace(/\\s*\\(\\s*(19\\d{2}|20\\d{2})\\s*\\)/g, '')
+                  .replace(/\\s*\\[\\s*(19\\d{2}|20\\d{2})\\s*\\]/g, '')
+                  .replace(/s\\d{1,2}\\s?e\\d{1,2}.*$/i, '')
+                  .replace(/season\\s?\\d+.*$/i, '')
+                  .replace(/temporada\\s?\\d+.*$/i, '')
+                  .replace(/\\b(1080p|720p|2160p|4k|uhd|bluray|blu-ray|web-dl|webrip|hdrip|dvdrip|x264|x265|hevc|aac|ac3|atmos|dts|remux)\\b/gi, '')
+                  .replace(/[._]/g, ' ')
+                  .replace(/[\\(\\[\\{].*?[\\)\\]\\}]/g, '')
+                  .replace(/[-–—]\\s*$/, '')
+                  .replace(/\\s+/g, ' ')
+                  .trim();
+                out.push({
+                  id: it.id,
+                  cleanTitle: clean || raw.trim(),
+                  year: year,
+                  type: it.type
+                });
+              }
+              self.postMessage({ results: out });
+            };
+          `;
+          const blob = new Blob([workerCode], { type: 'application/javascript' });
+          this.metadataWorker = new Worker(URL.createObjectURL(blob));
+        }
+
+        return await new Promise((resolve) => {
+          const worker = this.metadataWorker!;
+          const handler = (e: MessageEvent) => {
+            worker.removeEventListener('message', handler);
+            resolve(e.data.results || []);
+          };
+          worker.addEventListener('message', handler);
+          worker.postMessage({ items });
+        });
+      } catch {
+        // Fallback below
+      }
+    }
+
+    return items.map((it) => {
+      const cleaned = this.cleanTitle(it.title);
+      return {
+        id: it.id,
+        cleanTitle: cleaned.title,
+        year: cleaned.year,
+        type: it.type,
+      };
+    });
+  }
 
   /**
    * Cleans movie and TV series filenames/titles commonly found in IPTV M3U & Xtream catalogs:
@@ -122,7 +219,7 @@ export class ImdbService {
               }
             }
 
-            this.cache.set(cacheKey, result);
+            this.setCacheBounded(cacheKey, result);
             return result;
           }
         }
@@ -146,7 +243,7 @@ export class ImdbService {
               plot: cleanSummary,
               type: 'series',
             };
-            this.cache.set(cacheKey, result);
+            this.setCacheBounded(cacheKey, result);
             return result;
           }
         }
@@ -169,15 +266,15 @@ export class ImdbService {
             plot: item.longDescription || item.shortDescription,
             type: 'movie',
           };
-          this.cache.set(cacheKey, result);
+          this.setCacheBounded(cacheKey, result);
           return result;
         }
       }
 
-      this.cache.set(cacheKey, null);
+      this.setCacheBounded(cacheKey, null);
       return null;
     } catch (e) {
-      this.cache.set(cacheKey, null);
+      this.setCacheBounded(cacheKey, null);
       return null;
     }
   }

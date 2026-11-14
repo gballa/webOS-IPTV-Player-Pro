@@ -3,6 +3,7 @@ import { Search, X, Tv, Calendar, Film, Play, ChevronRight, Mic, MicOff, Volume2
 import { Channel, Program, VodItem } from '../../types/iptv';
 import { ChannelLogo } from '../Common/ChannelLogo';
 import { VoiceSearchService, VoiceSearchState } from '../../services/VoiceSearchService';
+import { useTranslation } from '../../i18n';
 
 interface SearchModalProps {
   isOpen: boolean;
@@ -23,6 +24,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   onSelectChannel,
   onSelectVod,
 }) => {
+  const { t, formatNumber } = useTranslation();
   const [query, setQuery] = useState('');
   const [voiceState, setVoiceState] = useState<VoiceSearchState>(() => VoiceSearchService.getState());
   const inputRef = useRef<HTMLInputElement>(null);
@@ -94,7 +96,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   const totalResults = results.channels.length + results.programs.length + results.vod.length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-xl p-4 sm:p-8 select-none">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 sm:p-8 select-none">
       <div className="bg-[#141419] border border-white/20 rounded-3xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl flex flex-col max-h-[85vh]">
         {/* Search Input Bar with Voice Recognition */}
         <div className="flex items-center justify-between pb-4 border-b border-white/10 gap-2">
@@ -103,7 +105,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             <input
               ref={inputRef}
               type="text"
-              placeholder={voiceState.isListening ? "Listening... Speak into remote microphone" : "Search live channels, TV guide, movies, or series..."}
+              placeholder={voiceState.isListening ? t('search.listeningPlaceholder') : t('search.idlePlaceholder')}
               value={voiceState.isListening && voiceState.interimTranscript ? voiceState.interimTranscript : query}
               onChange={e => setQuery(e.target.value)}
               className="w-full bg-transparent text-base sm:text-lg font-bold text-white placeholder-zinc-500 focus:outline-none"
@@ -116,12 +118,12 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               onClick={toggleVoiceSearch}
               title={
                 !voiceState.isSupported
-                  ? 'Voice search is not supported on this browser/firmware'
+                  ? t('search.voiceUnsupported')
                   : voiceState.isListening
-                  ? 'Click to stop listening'
-                  : 'Speak to search (LG Magic Remote mic)'
+                  ? t('search.voiceStop')
+                  : t('search.voiceReady')
               }
-              className={`tv-focusable relative px-3 py-2 rounded-2xl text-xs font-bold flex items-center space-x-1.5 transition-all ${
+              className={`tv-focusable relative px-3 py-2 rounded-2xl text-xs font-bold flex items-center space-x-1.5 transition-all shrink-0 ${
                 voiceState.isListening
                   ? 'bg-rose-500 text-white shadow-lg shadow-rose-500/50 animate-pulse'
                   : voiceState.isSupported
@@ -131,13 +133,13 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             >
               {voiceState.isListening ? (
                 <>
-                  <Mic className="w-4 h-4 animate-bounce text-white" />
-                  <span className="hidden sm:inline">Listening...</span>
+                  <Mic className="w-4 h-4 animate-bounce text-white shrink-0" />
+                  <span className="hidden sm:inline">{t('search.listening')}</span>
                 </>
               ) : (
                 <>
-                  <Mic className="w-4 h-4 text-rose-400" />
-                  <span className="hidden sm:inline">Voice</span>
+                  <Mic className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="hidden sm:inline">{t('search.voice')}</span>
                 </>
               )}
             </button>
@@ -146,8 +148,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             {query && (
               <button
                 onClick={() => setQuery('')}
-                className="p-2 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white"
-                title="Clear search"
+                className="p-2 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
+                title={t('search.clearTitle')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -156,7 +158,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             {/* Close modal */}
             <button
               onClick={onClose}
-              className="p-2 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white"
+              className="p-2 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
+              title={t('common.close')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -165,26 +168,26 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
         {/* Voice Listening Waveform Banner */}
         {voiceState.isListening && (
-          <div className="mt-3 p-3 rounded-2xl bg-gradient-to-r from-rose-500/20 via-purple-500/20 to-cyan-500/20 border border-rose-500/30 flex items-center justify-between">
-            <div className="flex items-center space-x-3">
-              <div className="flex items-center space-x-1">
+          <div className="mt-3 p-3 rounded-2xl bg-gradient-to-r from-rose-500/20 via-purple-500/20 to-cyan-500/20 border border-rose-500/30 flex items-center justify-between gap-2">
+            <div className="flex items-center space-x-3 min-w-0">
+              <div className="flex items-center space-x-1 shrink-0">
                 <span className="w-1.5 h-4 bg-rose-400 rounded-full animate-pulse" />
                 <span className="w-1.5 h-6 bg-purple-400 rounded-full animate-pulse delay-75" />
                 <span className="w-1.5 h-3 bg-cyan-400 rounded-full animate-pulse delay-150" />
                 <span className="w-1.5 h-5 bg-rose-400 rounded-full animate-pulse delay-100" />
               </div>
-              <div className="text-xs text-white">
-                <span className="font-bold text-rose-300">Remote Microphone Active:</span>{' '}
+              <div className="text-xs text-white min-w-0">
+                <span className="font-bold text-rose-300">{t('search.micActive')}</span>{' '}
                 <span className="text-zinc-300 italic">
-                  {voiceState.interimTranscript || 'Say channel or movie title (e.g. "NASA TV", "Tears of Steel")...'}
+                  {voiceState.interimTranscript || t('search.micExample')}
                 </span>
               </div>
             </div>
             <button
               onClick={() => VoiceSearchService.stopListening()}
-              className="text-[11px] font-bold text-rose-300 underline hover:text-white ml-2"
+              className="text-[11px] font-bold text-rose-300 underline hover:text-white ml-2 shrink-0"
             >
-              Done
+              {t('common.done')}
             </button>
           </div>
         )}
@@ -208,9 +211,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                 <span>•</span>
                 <Film className="w-5 h-5 text-amber-400" />
               </div>
-              <div>
-                Type on keyboard or press <strong className="text-white">Voice</strong> to speak into your TV remote microphone.
-              </div>
+              <div>{t('search.emptyPrompt')}</div>
               <div className="flex flex-wrap justify-center gap-1.5 pt-2">
                 {['NASA TV', 'Sports', 'Euronews', 'Sintel', 'Science', '4K'].map((sample) => (
                   <button
@@ -225,7 +226,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             </div>
           ) : totalResults === 0 ? (
             <div className="py-12 text-center text-zinc-500 text-sm">
-              No matching live channels or titles found for "{query}".
+              {t('search.noResults', { query })}
             </div>
           ) : (
             <>
@@ -233,8 +234,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               {results.channels.length > 0 && (
                 <div>
                   <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-[var(--tv-accent)] mb-2">
-                    <Tv className="w-4 h-4" />
-                    <span>Live Television Channels ({results.channels.length})</span>
+                    <Tv className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{t('search.channelsHeader', { count: formatNumber(results.channels.length) })}</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {results.channels.map(ch => (
@@ -271,8 +272,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               {results.programs.length > 0 && (
                 <div>
                   <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-emerald-400 mb-2">
-                    <Calendar className="w-4 h-4" />
-                    <span>TV Guide Scheduled Programs ({results.programs.length})</span>
+                    <Calendar className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{t('search.programsHeader', { count: formatNumber(results.programs.length) })}</span>
                   </div>
                   <div className="space-y-1.5">
                     {results.programs.map(prog => {
@@ -288,13 +289,13 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                           }}
                           className="tv-focusable p-3 rounded-xl bg-white/5 hover:bg-white/15 cursor-pointer flex items-center justify-between border border-white/5"
                         >
-                          <div>
-                            <div className="text-xs font-bold text-white">{prog.title}</div>
-                            <div className="text-[10px] text-zinc-400">
-                              {channel ? `on ${channel.name}` : ''} • {prog.category || 'General'}
+                          <div className="min-w-0 flex-1 pr-2">
+                            <div className="text-xs font-bold text-white truncate">{prog.title}</div>
+                            <div className="text-[10px] text-zinc-400 truncate">
+                              {channel ? t('search.onChannel', { name: channel.name }) : ''} • {prog.category || t('common.general')}
                             </div>
                           </div>
-                          <ChevronRight className="w-4 h-4 text-zinc-500" />
+                          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
                         </div>
                       );
                     })}
@@ -306,8 +307,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               {results.vod.length > 0 && (
                 <div>
                   <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-amber-400 mb-2">
-                    <Film className="w-4 h-4" />
-                    <span>Movies & Series ({results.vod.length})</span>
+                    <Film className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{t('search.vodHeader', { count: formatNumber(results.vod.length) })}</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {results.vod.map(vod => (
@@ -319,9 +320,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                         }}
                         className="tv-focusable p-3 rounded-xl bg-white/5 hover:bg-white/15 cursor-pointer flex items-center justify-between border border-white/5"
                       >
-                        <div className="truncate">
+                        <div className="truncate min-w-0 flex-1 pr-2">
                           <div className="text-xs font-bold text-white truncate">{vod.title}</div>
-                          <div className="text-[10px] text-zinc-400">{vod.year} • {vod.genre}</div>
+                          <div className="text-[10px] text-zinc-400 truncate">{vod.year} • {vod.genre}</div>
                         </div>
                         <Play className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                       </div>
@@ -334,13 +335,13 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         </div>
 
         {/* Footer tip */}
-        <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-zinc-400">
-          <div className="flex items-center space-x-2">
-            <span className="text-[var(--tv-accent)]">● OK to play</span>
+        <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-zinc-400 gap-2">
+          <div className="flex items-center space-x-2 min-w-0">
+            <span className="text-[var(--tv-accent)] truncate">{t('search.tipPlay')}</span>
             <span>•</span>
-            <span className="text-rose-400">● Mic key for voice speech</span>
+            <span className="text-rose-400 truncate">{t('search.tipMic')}</span>
           </div>
-          <span className="font-mono text-zinc-500">Back button to close</span>
+          <span className="font-mono text-zinc-500 shrink-0">{t('search.tipClose')}</span>
         </div>
       </div>
     </div>

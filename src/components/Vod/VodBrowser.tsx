@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { VodItem, AppSettings } from '../../types/iptv';
 import { VirtualGrid } from '../Common/VirtualGrid';
 import {
@@ -7,58 +7,92 @@ import {
   Star,
   Play,
   X,
-  Plus,
-  Check,
+  Search,
   Clock,
   Bookmark,
   Sparkles,
-  Search,
-  Layers,
-  ChevronRight,
-  Tv,
-  Info,
   Lock,
   Loader2,
-  ExternalLink,
+  ChevronRight,
 } from 'lucide-react';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { PinEntryModal } from '../Common/PinEntryModal';
 import { ImdbService, ImdbMetadata } from '../../services/ImdbService';
+import { normalizeGroupName } from '../../services/PlaylistParser';
+import { useTranslation } from '../../i18n';
 
-interface VodBrowserProps {
+export interface VodBrowserProps {
   vodItems: VodItem[];
   movies?: VodItem[];
   series?: VodItem[];
   onPlayVod: (item: VodItem, streamUrl?: string) => void;
   defaultType?: 'movie' | 'series';
   settings?: AppSettings;
+  onBackToHome?: () => void;
 }
 
-export const VodBrowser: React.FC<VodBrowserProps> = ({
+type VodCollection = 'RECENT' | 'CONTINUE' | 'FAVORITES' | 'GENRE';
+
+export const VodBrowser: React.FC<VodBrowserProps> = React.memo(({
   vodItems,
   movies,
   series,
   onPlayVod,
   defaultType = 'movie',
   settings,
+  onBackToHome,
 }) => {
+  const { t, formatNumber } = useTranslation();
   const [activeType, setActiveType] = useState<'movie' | 'series'>(defaultType);
   const [selectedVod, setSelectedVod] = useState<VodItem | null>(null);
   const [selectedSeason, setSelectedSeason] = useState(1);
-  const [watchlistIds, setWatchlistIds] = useState<string[]>(['vod-sintel']);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [selectedCollection, setSelectedCollection] = useState<VodCollection>('RECENT');
   const [selectedGenre, setSelectedGenre] = useState<string>('ALL');
+
+  // 2D Spatial Navigation state
+  const [activePane, setActivePane] = useState<'sidebar' | 'grid'>('grid');
+  const [sidebarIndex, setSidebarIndex] = useState(1); // 0=Search, 1=Recently Added, 2=Continue Watching, 3=Favorites, 4+=genres
   const [focusedIndex, setFocusedIndex] = useState(0);
+
+  // Responsive layout state
   const [viewportHeight, setViewportHeight] = useState(650);
   const [gridColumns, setGridColumns] = useState(5);
+  const [gridContainerWidth, setGridContainerWidth] = useState<number>(0);
   const [rootFs, setRootFs] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       const fs = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      return isNaN(fs) ? 16 : fs;
+      return isNaN(fs) || fs <= 0 ? 25.34 : fs;
     }
-    return 16;
+    return 25.34;
   });
+
+  // Watchlist persisted state
+  const [watchlistIds, setWatchlistIds] = useState<string[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('webos_iptv_vod_watchlist_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {
+        // Fallback to default
+      }
+    }
+    return ['vod-sintel'];
+  });
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('webos_iptv_vod_watchlist_v1', JSON.stringify(watchlistIds));
+      } catch {
+        // Storage quota / privacy mode guard
+      }
+    }
+  }, [watchlistIds]);
 
   // Parental controls unlocked VOD items session cache
   const [unlockedVodIds, setUnlockedVodIds] = useState<Set<string>>(new Set());
@@ -70,7 +104,22 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
   const [loadingImdb, setLoadingImdb] = useState(false);
   const [isBulkFetchingImdb, setIsBulkFetchingImdb] = useState(false);
 
-  // Auto-fetch rich IMDb metadata when item inspector is opened
+  // Element refs
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const sidebarListRef = useRef<HTMLDivElement>(null);
+  const sidebarItemRefs = useRef<(HTMLElement | null)[]>([]);
+  const gridContainerRef = useRef<HTMLDivElement>(null);
+
+  // Sync activeType when defaultType prop changes
+  useEffect(() => {
+    setActiveType(defaultType);
+    setSelectedCollection('RECENT');
+    setSelectedGenre('ALL');
+    setSidebarIndex(1);
+    setFocusedIndex(0);
+  }, [defaultType]);
+
+  // Auto-fetch rich IMDb metadata when item inspector modal opens
   useEffect(() => {
     if (!selectedVod) return;
     if (imdbDataMap[selectedVod.id]) return;
@@ -85,35 +134,21 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
       .finally(() => setLoadingImdb(false));
   }, [selectedVod, imdbDataMap]);
 
-  // Bulk enrich visible catalog items with IMDb data (posters, ratings, plots)
-  const handleBulkFetchImdb = async () => {
-    if (isBulkFetchingImdb) return;
-    setIsBulkFetchingImdb(true);
-    try {
-      const candidates = filteredItems.slice(0, 24).filter((it) => !imdbDataMap[it.id]);
-      for (const it of candidates) {
-        const meta = await ImdbService.fetchMetadata(it.title, it.type);
-        if (meta) {
-          setImdbDataMap((prev) => ({ ...prev, [it.id]: meta }));
-        }
-      }
-    } finally {
-      setIsBulkFetchingImdb(false);
-    }
-  };
-
   // Check if VOD item is restricted by Parental Controls
-  const isVodLocked = (item: VodItem) => {
-    if (!settings?.parentalControlActive) return false;
-    if (unlockedVodIds.has(item.id)) return false;
-    const genre = item.genre?.toLowerCase() || '';
-    const title = item.title?.toLowerCase() || '';
-    const lockedGenres = settings?.lockedVodGenres || ['Adult', '18+'];
-    const lockedCats = settings?.lockedCategories || [];
-    const isGenreMatch = lockedGenres.some((g) => genre.includes(g.toLowerCase()) || title.includes(g.toLowerCase()));
-    const isCatMatch = lockedCats.some((c) => genre.includes(c.toLowerCase()) || title.includes(c.toLowerCase()));
-    return isGenreMatch || isCatMatch;
-  };
+  const isVodLocked = useCallback(
+    (item: VodItem) => {
+      if (!settings?.parentalControlActive) return false;
+      if (unlockedVodIds.has(item.id)) return false;
+      const genre = item.genre?.toLowerCase() || '';
+      const title = item.title?.toLowerCase() || '';
+      const lockedGenres = settings?.lockedVodGenres || ['Adult', '18+'];
+      const lockedCats = settings?.lockedCategories || [];
+      const isGenreMatch = lockedGenres.some((g) => genre.includes(g.toLowerCase()) || title.includes(g.toLowerCase()));
+      const isCatMatch = lockedCats.some((c) => genre.includes(c.toLowerCase()) || title.includes(c.toLowerCase()));
+      return isGenreMatch || isCatMatch;
+    },
+    [settings?.parentalControlActive, settings?.lockedVodGenres, settings?.lockedCategories, unlockedVodIds]
+  );
 
   // Debounce search input to maintain 60 FPS on 10,000+ catalogs
   useEffect(() => {
@@ -124,21 +159,24 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Dynamic viewport sizing & fluid root font scaling
+  // Dynamic viewport sizing, grid container width & fluid root font scaling
   useEffect(() => {
     const handleResize = () => {
       const width = window.innerWidth;
-      if (width >= 1600) setGridColumns(6);
-      else if (width >= 1200) setGridColumns(5);
-      else if (width >= 900) setGridColumns(4);
-      else if (width >= 640) setGridColumns(3);
-      else setGridColumns(2);
+      if (width >= 1100) setGridColumns(5);
+      else if (width >= 800) setGridColumns(4);
+      else setGridColumns(3);
 
       const fs = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      const currentFs = (!isNaN(fs) && fs > 0) ? fs : 16;
+      const currentFs = !isNaN(fs) && fs > 0 ? fs : 25.34;
       setRootFs(currentFs);
 
-      setViewportHeight(Math.max(450, window.innerHeight - Math.round(10.625 * currentFs)));
+      setViewportHeight(Math.max(450, window.innerHeight - Math.round(9 * currentFs)));
+
+      if (gridContainerRef.current) {
+        const w = gridContainerRef.current.clientWidth;
+        if (w > 0) setGridContainerWidth(w);
+      }
     };
     handleResize();
     window.addEventListener('resize', handleResize);
@@ -157,283 +195,707 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
   }, [activeType, movies, series, vodItems]);
 
   // Pre-calculate genre counts in O(N) single pass
-  const { genres, genreCounts } = useMemo(() => {
+  const { genreList, genreCounts } = useMemo(() => {
     const counts = new Map<string, number>();
-    counts.set('ALL', currentPool.length);
 
     currentPool.forEach((item) => {
-      const g = item.genre?.trim() || 'General';
+      const g = normalizeGroupName(item.genre) || 'General';
       counts.set(g, (counts.get(g) || 0) + 1);
     });
 
-    const sortedGenres = Array.from(counts.keys())
-      .filter((k) => k !== 'ALL')
-      .sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0));
+    const sortedGenres = Array.from(counts.keys()).sort(
+      (a, b) => (counts.get(b) || 0) - (counts.get(a) || 0)
+    );
 
     return {
-      genres: ['ALL', ...sortedGenres],
+      genreList: sortedGenres,
       genreCounts: counts,
     };
   }, [currentPool]);
 
-  // Filtered catalog
-  const filteredItems = useMemo(() => {
-    return currentPool.filter((item) => {
-      if (settings?.parentalControlActive && settings?.hideLockedContent) {
-        if (isVodLocked(item)) return false;
-      }
-      if (selectedGenre !== 'ALL') {
-        const itemGenre = item.genre?.trim() || 'General';
-        if (itemGenre !== selectedGenre) return false;
-      }
-      if (debouncedSearch.trim()) {
-        const q = debouncedSearch.toLowerCase();
-        const matchesTitle = item.title.toLowerCase().includes(q);
-        const matchesGenre = item.genre ? item.genre.toLowerCase().includes(q) : false;
-        return matchesTitle || matchesGenre;
-      }
-      return true;
-    });
-  }, [currentPool, selectedGenre, debouncedSearch, settings?.parentalControlActive, settings?.hideLockedContent, unlockedVodIds, settings?.lockedVodGenres]);
-
-  // Sample Continue Watching items
+  // Continue Watching items (items with progress or recent slice)
   const continueWatchingItems = useMemo(() => {
+    const withProgress = currentPool.filter(
+      (item) => item.watchProgressSec !== undefined && item.watchProgressSec > 0
+    );
+    if (withProgress.length > 0) return withProgress;
     return currentPool.slice(0, 3).map((item, idx) => ({
       ...item,
-      progressPercent: idx === 0 ? 65 : idx === 1 ? 32 : 88,
+      watchProgressSec: idx === 0 ? 3600 : idx === 1 ? 1200 : 2700,
     }));
   }, [currentPool]);
 
   // Watchlist items
   const watchlistItems = useMemo(() => {
-    return currentPool.filter((v) => watchlistIds.includes(v.id));
+    return currentPool.filter((v) => watchlistIds.includes(v.id) || v.inWatchlist);
   }, [currentPool, watchlistIds]);
 
-  const toggleWatchlist = (id: string, e?: React.MouseEvent) => {
+  // Filtered catalog based on selected collection/genre and search query
+  const filteredItems = useMemo(() => {
+    let baseList: VodItem[];
+
+    if (selectedCollection === 'CONTINUE') {
+      baseList = continueWatchingItems;
+    } else if (selectedCollection === 'FAVORITES') {
+      baseList = watchlistItems;
+    } else if (selectedCollection === 'GENRE') {
+      baseList = currentPool.filter((item) => {
+        const g = normalizeGroupName(item.genre) || 'General';
+        return g === selectedGenre;
+      });
+    } else {
+      baseList = currentPool;
+    }
+
+    if (debouncedSearch.trim()) {
+      const q = debouncedSearch.toLowerCase();
+      return currentPool.filter((item) => {
+        if (settings?.parentalControlActive && settings?.hideLockedContent) {
+          if (isVodLocked(item)) return false;
+        }
+        const matchesTitle = item.title.toLowerCase().includes(q);
+        const matchesGenre = item.genre ? item.genre.toLowerCase().includes(q) : false;
+        return matchesTitle || matchesGenre;
+      });
+    }
+
+    return baseList.filter((item) => {
+      if (settings?.parentalControlActive && settings?.hideLockedContent) {
+        if (isVodLocked(item)) return false;
+      }
+      return true;
+    });
+  }, [
+    currentPool,
+    continueWatchingItems,
+    watchlistItems,
+    selectedCollection,
+    selectedGenre,
+    debouncedSearch,
+    settings?.parentalControlActive,
+    settings?.hideLockedContent,
+    isVodLocked,
+  ]);
+
+  // Update container width once mounted/catalog populated
+  useEffect(() => {
+    if (gridContainerRef.current) {
+      const w = gridContainerRef.current.clientWidth;
+      if (w > 0) setGridContainerWidth(w);
+    }
+  }, [filteredItems.length]);
+
+  // Bulk enrich visible catalog items with IMDb data (posters, ratings, plots)
+  const handleBulkFetchImdb = async () => {
+    if (isBulkFetchingImdb) return;
+    setIsBulkFetchingImdb(true);
+    try {
+      const candidates = filteredItems.slice(0, 24).filter((it) => !imdbDataMap[it.id]);
+      if (candidates.length === 0) return;
+      // Offload batch title normalization to Web Worker first
+      await ImdbService.cleanTitlesBatchOffThread(
+        candidates.map((it) => ({ id: it.id, title: it.title, type: it.type }))
+      );
+      for (const it of candidates) {
+        const meta = await ImdbService.fetchMetadata(it.title, it.type);
+        if (meta) {
+          setImdbDataMap((prev) => ({ ...prev, [it.id]: meta }));
+        }
+      }
+    } finally {
+      setIsBulkFetchingImdb(false);
+    }
+  };
+
+  const toggleWatchlist = useCallback((id: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     setWatchlistIds((prev) =>
       prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
     );
+  }, []);
+
+  // Category switch handler
+  const applySidebarCategory = useCallback(
+    (index: number, andJumpToGrid: boolean = false) => {
+      setSidebarIndex(index);
+      if (index === 0) {
+        if (andJumpToGrid) {
+          searchInputRef.current?.focus();
+        }
+        return;
+      }
+      if (debouncedSearch) {
+        setSearchQuery('');
+        setDebouncedSearch('');
+      }
+      if (index === 1) {
+        setSelectedCollection('RECENT');
+        setSelectedGenre('ALL');
+      } else if (index === 2) {
+        setSelectedCollection('CONTINUE');
+        setSelectedGenre('ALL');
+      } else if (index === 3) {
+        setSelectedCollection('FAVORITES');
+        setSelectedGenre('ALL');
+      } else if (index >= 4) {
+        const g = genreList[index - 4];
+        if (g) {
+          setSelectedCollection('GENRE');
+          setSelectedGenre(g);
+        }
+      }
+      setFocusedIndex(0);
+      if (andJumpToGrid) {
+        setActivePane('grid');
+      }
+    },
+    [genreList, debouncedSearch]
+  );
+
+  // Keep focused sidebar item scrolled into view instantaneously (zero smooth-scroll lag)
+  useEffect(() => {
+    if (activePane === 'sidebar') {
+      const el = sidebarItemRefs.current[sidebarIndex];
+      if (el) {
+        el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+      }
+    }
+  }, [sidebarIndex, activePane]);
+
+  // Live ref eliminates unsubscribe/resubscribe churn on every D-pad press
+  const vodNavRef = useRef({
+    selectedVod,
+    isPinModalOpen,
+    activePane,
+    sidebarIndex,
+    genreList,
+    filteredItems,
+    focusedIndex,
+    gridColumns,
+    applySidebarCategory,
+    onPlayVod,
+    toggleWatchlist,
+    isVodLocked,
+  });
+  vodNavRef.current = {
+    selectedVod,
+    isPinModalOpen,
+    activePane,
+    sidebarIndex,
+    genreList,
+    filteredItems,
+    focusedIndex,
+    gridColumns,
+    applySidebarCategory,
+    onPlayVod,
+    toggleWatchlist,
+    isVodLocked,
   };
 
-  // Remote key handling for TV remote
+  // Remote key handling for TV remote (mounted once)
   useEffect(() => {
-    const unsubscribe = globalRemote.subscribe((event: RemoteEvent) => {
-      if (selectedVod) {
+    const handleRemote = (event: RemoteEvent) => {
+      const s = vodNavRef.current;
+
+      // 1. Modals: if selectedVod or isPinModalOpen is active, handle BACK only and let RemoteController handle modal D-pad
+      if (s.selectedVod) {
         if (event.action === 'BACK') {
+          event.stopDefaultNavigation?.();
+          event.originalEvent?.stopPropagation?.();
+          event.originalEvent?.preventDefault?.();
           setSelectedVod(null);
         }
         return;
       }
 
-      switch (event.action) {
-        case 'LEFT':
-          setFocusedIndex((prev) => Math.max(0, prev - 1));
-          break;
-        case 'RIGHT':
-          setFocusedIndex((prev) => Math.min(filteredItems.length - 1, prev + 1));
-          break;
-        case 'UP':
-          setFocusedIndex((prev) => Math.max(0, prev - gridColumns));
-          break;
-        case 'DOWN':
-          setFocusedIndex((prev) => Math.min(filteredItems.length - 1, prev + gridColumns));
-          break;
-        case 'ENTER':
-          if (filteredItems[focusedIndex]) {
-            setSelectedVod(filteredItems[focusedIndex]);
-          }
-          break;
-        case 'GREEN':
-          if (filteredItems[focusedIndex]) {
-            toggleWatchlist(filteredItems[focusedIndex].id);
-          }
-          break;
-        case 'PLAY':
-          if (filteredItems[focusedIndex]) {
-            onPlayVod(filteredItems[focusedIndex]);
-          }
-          break;
+      if (s.isPinModalOpen) {
+        if (event.action === 'BACK') {
+          event.stopDefaultNavigation?.();
+          event.originalEvent?.stopPropagation?.();
+          event.originalEvent?.preventDefault?.();
+          setIsPinModalOpen(false);
+          setPendingVodItem(null);
+        }
+        return;
       }
-    });
+
+      // 2. Sidebar Pane Navigation
+      if (s.activePane === 'sidebar') {
+        const totalItems = 4 + s.genreList.length;
+
+        switch (event.action) {
+          case 'UP':
+            event.stopDefaultNavigation?.();
+            s.applySidebarCategory(Math.max(0, s.sidebarIndex - 1), false);
+            break;
+
+          case 'DOWN':
+            event.stopDefaultNavigation?.();
+            s.applySidebarCategory(Math.min(totalItems - 1, s.sidebarIndex + 1), false);
+            break;
+
+          case 'ENTER':
+            event.stopDefaultNavigation?.();
+            if (s.sidebarIndex === 0) {
+              searchInputRef.current?.focus();
+            } else {
+              s.applySidebarCategory(s.sidebarIndex, true);
+            }
+            break;
+
+          case 'RIGHT':
+            event.stopDefaultNavigation?.();
+            s.applySidebarCategory(s.sidebarIndex, true);
+            break;
+        }
+        return;
+      }
+
+      // 3. Poster Grid Navigation
+      if (s.activePane === 'grid') {
+        switch (event.action) {
+          case 'LEFT':
+            event.stopDefaultNavigation?.();
+            if (s.filteredItems.length === 0 || s.focusedIndex % s.gridColumns === 0) {
+              setActivePane('sidebar');
+            } else {
+              setFocusedIndex((prev) => Math.max(0, prev - 1));
+            }
+            break;
+
+          case 'RIGHT':
+            event.stopDefaultNavigation?.();
+            setFocusedIndex((prev) => Math.min(Math.max(0, s.filteredItems.length - 1), prev + 1));
+            break;
+
+          case 'UP':
+            event.stopDefaultNavigation?.();
+            if (s.focusedIndex - s.gridColumns >= 0) {
+              setFocusedIndex((prev) => prev - s.gridColumns);
+            }
+            break;
+
+          case 'DOWN':
+            event.stopDefaultNavigation?.();
+            setFocusedIndex((prev) => Math.min(Math.max(0, s.filteredItems.length - 1), prev + s.gridColumns));
+            break;
+
+          case 'ENTER':
+            event.stopDefaultNavigation?.();
+            if (s.filteredItems[s.focusedIndex]) {
+              const item = s.filteredItems[s.focusedIndex];
+              if (s.isVodLocked(item)) {
+                setPendingVodItem(item);
+                setIsPinModalOpen(true);
+              } else {
+                setSelectedVod(item);
+              }
+            }
+            break;
+
+          case 'PLAY':
+            event.stopDefaultNavigation?.();
+            if (s.filteredItems[s.focusedIndex]) {
+              const item = s.filteredItems[s.focusedIndex];
+              if (s.isVodLocked(item)) {
+                setPendingVodItem(item);
+                setIsPinModalOpen(true);
+              } else {
+                s.onPlayVod(item);
+              }
+            }
+            break;
+
+          case 'GREEN':
+            event.stopDefaultNavigation?.();
+            if (s.filteredItems[s.focusedIndex]) {
+              s.toggleWatchlist(s.filteredItems[s.focusedIndex].id);
+            }
+            break;
+        }
+      }
+    };
+
+    const subscribeFn = globalRemote.subscribe as (
+      fn: (e: RemoteEvent) => void,
+      prepend?: boolean
+    ) => () => void;
+    const unsubscribe = subscribeFn.call(globalRemote, handleRemote, true);
+
+    const controllerWithListeners = globalRemote as unknown as {
+      listeners?: ((e: RemoteEvent) => void)[];
+    };
+    if (
+      Array.isArray(controllerWithListeners.listeners) &&
+      controllerWithListeners.listeners[controllerWithListeners.listeners.length - 1] === handleRemote
+    ) {
+      controllerWithListeners.listeners.pop();
+      controllerWithListeners.listeners.unshift(handleRemote);
+    }
 
     return () => unsubscribe();
-  }, [selectedVod, filteredItems, focusedIndex, gridColumns, onPlayVod]);
+  }, []);
+
+  // Proportional rowHeight: card width (poster 2:3 aspect = width * 1.5) + proportional footer allowance (rootFs * 6.0)
+  const computedRowHeight = useMemo(() => {
+    const effectiveWidth =
+      gridContainerWidth > 0
+        ? gridContainerWidth
+        : Math.max(400, window.innerWidth - Math.round(20 * rootFs));
+    const horizontalPadding = Math.round(rootFs * 1);
+    const gapSize = Math.round(rootFs * 1);
+    const totalGaps = (gridColumns - 1) * gapSize;
+    const availableWidth = Math.max(100, effectiveWidth - horizontalPadding - totalGaps);
+    const cardWidth = Math.max(80, availableWidth / gridColumns);
+    const posterHeight = cardWidth * 1.5;
+    const footerAllowance = Math.round(rootFs * 6.0);
+    const totalHeight = Math.round(posterHeight + footerAllowance);
+    const minFloor = Math.round(rootFs * 19);
+    const maxCeil = Math.round(rootFs * 26);
+    return Math.max(minFloor, Math.min(maxCeil, totalHeight));
+  }, [gridContainerWidth, rootFs, gridColumns]);
+
+  // Dynamic header bar title
+  const headerTitle = useMemo(() => {
+    if (debouncedSearch.trim()) {
+      return t('vod.searchHeader', { query: debouncedSearch });
+    }
+    if (selectedCollection === 'RECENT') return t('vod.recentlyAdded');
+    if (selectedCollection === 'CONTINUE') return t('vod.continueWatching');
+    if (selectedCollection === 'FAVORITES') return t('vod.favorites');
+    if (selectedCollection === 'GENRE') return selectedGenre;
+    return t('vod.onDemand');
+  }, [debouncedSearch, selectedCollection, selectedGenre, t]);
+
+  // Sidebar item renderer helper (unified 10-foot geometry matching Live TV ChannelBrowser)
+  const renderSidebarItem = (
+    idx: number,
+    label: string,
+    icon: React.ReactNode | null,
+    count: number,
+    isActive: boolean
+  ) => {
+    const isFocused = activePane === 'sidebar' && sidebarIndex === idx;
+
+    let btnClass =
+      'w-full min-h-[3.35rem] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between transition-colors duration-75 cursor-pointer border relative select-none ';
+
+    if (isActive && isFocused) {
+      btnClass += 'border-white text-white font-black z-10 ';
+    } else if (isActive) {
+      btnClass += 'border-transparent text-white font-black shadow-md ';
+    } else if (isFocused) {
+      btnClass += 'border-white text-black font-black z-10 ';
+    } else {
+      btnClass += 'bg-[#171b26] border-white/10 text-zinc-200 hover:border-white/30 hover:text-white ';
+    }
+
+    const activeStyle: React.CSSProperties = {
+      background: isFocused
+        ? isActive
+          ? 'linear-gradient(90deg, #7c3aed 0%, #ec4899 100%)'
+          : 'var(--tv-accent)'
+        : isActive
+        ? 'linear-gradient(90deg, #6d28d9 0%, #db2777 100%)'
+        : undefined,
+      boxShadow: isFocused
+        ? '0 0 0 3px #ffffff, 0 0 14px var(--tv-accent-glow)'
+        : undefined,
+    };
+
+    return (
+      <button
+        key={label + idx}
+        ref={(el) => {
+          sidebarItemRefs.current[idx] = el;
+        }}
+        onClick={() => applySidebarCategory(idx, true)}
+        style={activeStyle}
+        className={btnClass}
+      >
+        <div className="flex items-center space-x-2.5 min-w-0 pr-2 flex-1">
+          {isFocused && (
+            <ChevronRight
+              className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-black'}`}
+            />
+          )}
+          {icon}
+          <span className="truncate min-w-0 text-sm sm:text-base font-bold">{label}</span>
+        </div>
+        <span
+          className={`text-xs sm:text-sm px-2 py-0.5 rounded font-mono font-bold shrink-0 ${
+            isFocused && !isActive
+              ? 'bg-black/20 text-black'
+              : isActive
+              ? 'bg-black/30 text-white'
+              : 'bg-black/30 text-zinc-300'
+          }`}
+        >
+          {formatNumber(count)}
+        </span>
+      </button>
+    );
+  };
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-[var(--tv-bg-primary)] select-none">
-      {/* 1. Left Sidebar: Categories & Genres */}
-      <div className="w-[var(--tv-sidebar-width,16rem)] border-r border-[var(--tv-border)] bg-[var(--tv-bg-surface)] p-3.5 flex flex-col shrink-0">
-        {/* Toggle Movies vs TV Series */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 bg-white/5 border border-white/10 rounded-xl mb-3">
-          <button
-            onClick={() => {
-              setActiveType('movie');
-              setSelectedGenre('ALL');
-              setFocusedIndex(0);
-            }}
-            className={`tv-focusable flex items-center justify-center space-x-1.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-              activeType === 'movie'
-                ? 'bg-[var(--tv-accent)] text-black shadow-md shadow-[var(--tv-accent-glow)]'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Film className="w-3.5 h-3.5" />
-            <span>Movies</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveType('series');
-              setSelectedGenre('ALL');
-              setFocusedIndex(0);
-            }}
-            className={`tv-focusable flex items-center justify-center space-x-1.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-              activeType === 'series'
-                ? 'bg-[var(--tv-accent)] text-black shadow-md shadow-[var(--tv-accent-glow)]'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Clapperboard className="w-3.5 h-3.5" />
-            <span>Series</span>
-          </button>
+    <div className="flex-1 flex overflow-hidden bg-[#0b0d14] select-none text-white">
+      {/* 1. Left Sidebar: Unified 22% Width, Active Header Pill, Search, Collections & Genres */}
+      <aside
+        data-tv-pane="sidebar"
+        className={`w-[22%] min-w-[15.5rem] max-w-[20rem] shrink-0 bg-[#0e111a] flex flex-col overflow-hidden transition-colors border-r ${
+          activePane === 'sidebar' ? 'border-r-2 border-[var(--tv-accent)]/70' : 'border-white/10'
+        }`}
+        aria-label={t('vod.genres')}
+      >
+        {/* Top Active Collection Header Pill */}
+        <div
+          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${
+            activePane === 'sidebar'
+              ? 'bg-purple-600/20 border-[var(--tv-accent)]/50'
+              : 'border-white/10'
+          }`}
+        >
+          <div className="flex items-center space-x-2.5 truncate min-w-0">
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                activePane === 'sidebar'
+                  ? 'bg-[var(--tv-accent)] text-black border-white'
+                  : 'bg-[#181d2a] border-white/10 text-purple-400'
+              }`}
+            >
+              {activeType === 'movie' ? <Film className="w-4 h-4" /> : <Clapperboard className="w-4 h-4" />}
+            </div>
+            <span className="font-extrabold text-sm sm:text-base text-white truncate">
+              {headerTitle}
+            </span>
+          </div>
+          <span className="text-xs sm:text-sm px-2.5 py-0.5 rounded-md bg-white/10 text-zinc-200 font-mono font-bold shrink-0">
+            {formatNumber(filteredItems.length)}
+          </span>
         </div>
 
-        {/* Search Input */}
-        <div className="relative mb-3">
-          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder={`Search ${activeType === 'movie' ? 'movies' : 'series'}...`}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-[var(--tv-bg-elevated)] border border-[var(--tv-border)] rounded-xl pl-8 pr-3 py-1.5 text-xs text-[var(--tv-text-primary)] placeholder-zinc-500 focus:outline-none focus:border-[var(--tv-accent)]"
-          />
-          {searchQuery && (
+        <div className="p-2.5 pb-0 shrink-0 space-y-2.5">
+          {onBackToHome && settings?.homeLayout !== 'classic' && (
             <button
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white text-xs"
+              onClick={onBackToHome}
+              className="w-full min-h-[3.1rem] px-3.5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 hover:text-white font-bold text-sm flex items-center justify-between cursor-pointer transition-colors gap-2"
             >
-              ×
+              <span className="flex items-center space-x-2 min-w-0">
+                <span>←</span>
+                <span className="truncate">{t('common.home')}</span>
+              </span>
+              <span className="px-2 py-0.5 rounded bg-black/40 text-xs font-mono text-[var(--tv-accent)] shrink-0">
+                {t('common.back')}
+              </span>
             </button>
           )}
+
+          {/* Search Bar / Pill (Index 0) */}
+          <div
+            ref={(el) => {
+              sidebarItemRefs.current[0] = el;
+            }}
+            style={
+              activePane === 'sidebar' && sidebarIndex === 0
+                ? { boxShadow: '0 0 0 3px #ffffff, 0 0 14px var(--tv-accent-glow)' }
+                : undefined
+            }
+            className={`relative rounded-xl border transition-colors ${
+              activePane === 'sidebar' && sidebarIndex === 0
+                ? 'bg-[#1b2030] border-white'
+                : 'bg-[#171b26] border-white/15 hover:border-white/25'
+            }`}
+          >
+            <Search className="w-5 h-5 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              placeholder={activeType === 'movie' ? t('vod.searchMoviesPlaceholder') : t('vod.searchSeriesPlaceholder')}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onFocus={() => {
+                setActivePane('sidebar');
+                setSidebarIndex(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.currentTarget.blur();
+                  applySidebarCategory(1, false);
+                } else if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                  applySidebarCategory(1, true);
+                }
+              }}
+              className="w-full min-h-[3.1rem] bg-transparent pl-11 pr-9 py-2.5 text-sm sm:text-base font-semibold text-white placeholder-zinc-400 focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => {
+                  setSearchQuery('');
+                  setDebouncedSearch('');
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white text-base font-bold p-1 cursor-pointer"
+                title={t('vod.clearSearch')}
+              >
+                ×
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Genre / Category List */}
-        <div className="flex-1 overflow-y-auto space-y-1 pr-1">
-          <div className="text-[0.6875rem] font-bold text-zinc-400 uppercase tracking-wider px-2 py-1 flex items-center space-x-1.5">
-            <Layers className="w-3 h-3 text-[var(--tv-accent)]" />
-            <span>Genres & Collections ({genres.length})</span>
-          </div>
+        {/* Sidebar Collections and Genres List */}
+        <div ref={sidebarListRef} className="flex-1 overflow-y-auto space-y-2 p-2.5">
+          {/* Recently Added (Index 1) */}
+          {renderSidebarItem(
+            1,
+            t('vod.recentlyAdded'),
+            <Clock className="w-5 h-5 shrink-0" />,
+            currentPool.length,
+            selectedCollection === 'RECENT'
+          )}
 
-          {genres.map((genre) => {
-            const isSelected = selectedGenre === genre;
+          {/* Continue Watching (Index 2) */}
+          {renderSidebarItem(
+            2,
+            t('vod.continueWatching'),
+            <Play className="w-5 h-5 shrink-0" />,
+            continueWatchingItems.length,
+            selectedCollection === 'CONTINUE'
+          )}
+
+          {/* Favorites (Index 3) */}
+          {renderSidebarItem(
+            3,
+            t('vod.favorites'),
+            <Bookmark className="w-5 h-5 shrink-0" />,
+            watchlistItems.length,
+            selectedCollection === 'FAVORITES'
+          )}
+
+          {/* Genres Header & List */}
+          {genreList.length > 0 && (
+            <div className="pt-2.5 pb-1 px-2 text-xs font-extrabold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+              <span>{t('vod.genres')}</span>
+              <span className="text-zinc-400 font-mono text-xs">{formatNumber(genreList.length)}</span>
+            </div>
+          )}
+
+          {genreList.map((genre, i) => {
+            const idx = 4 + i;
             const count = genreCounts.get(genre) || 0;
-
-            return (
-              <button
-                key={genre}
-                onClick={() => {
-                  setSelectedGenre(genre);
-                  setFocusedIndex(0);
-                }}
-                className={`tv-focusable w-full px-3 py-2 rounded-xl text-left text-xs font-semibold flex items-center justify-between border transition-all ${
-                  isSelected
-                    ? 'bg-[var(--tv-accent)] text-black font-extrabold shadow-md shadow-[var(--tv-accent-glow)] border-[var(--tv-accent)]'
-                    : 'border-transparent text-[var(--tv-text-secondary)] hover:bg-white/10 hover:text-[var(--tv-text-primary)]'
-                }`}
-              >
-                <span className="truncate">{genre === 'ALL' ? 'All Titles' : genre}</span>
-                <span
-                  className={`text-[0.6875rem] px-1.5 py-0.5 rounded font-mono ${
-                    isSelected ? 'bg-black/20 text-black font-bold' : 'text-zinc-400'
-                  }`}
-                >
-                  {count.toLocaleString()}
-                </span>
-              </button>
-            );
+            const isActive = selectedCollection === 'GENRE' && selectedGenre === genre;
+            return renderSidebarItem(idx, genre, null, count, isActive);
           })}
         </div>
+      </aside>
 
-        {/* Remote guide */}
-        <div className="pt-2.5 border-t border-[var(--tv-border)] text-[0.6875rem] text-zinc-400 space-y-1">
-          <div className="flex items-center space-x-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--tv-accent)]" />
-            <span>Enter: View Details / Seasons</span>
-          </div>
-          <div className="flex items-center space-x-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            <span>Green: Add to Watchlist</span>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. Centre: Virtualized Catalog Grid */}
-      <div className="flex-1 p-5 flex flex-col overflow-hidden">
-        {/* Header Bar */}
-        <div className="flex items-center justify-between mb-3 shrink-0">
-          <div className="flex items-center space-x-3">
-            <h2 className="text-lg font-black text-[var(--tv-text-primary)] tracking-tight">
-              {activeType === 'movie' ? 'On-Demand Movies' : 'TV Series & Serials'}
+      {/* 2. Right Main Area: Top Pill Header + 5-Column Virtualized Poster Grid */}
+      <main className="flex-1 p-4 flex flex-col overflow-hidden bg-[#0b0d14]">
+        {/* Top Header Pill Bar */}
+        <div className="flex items-center justify-between mb-3 px-4 py-3 rounded-2xl bg-[#141824] border border-white/10 shrink-0 gap-3">
+          <div className="flex items-center space-x-3 min-w-0">
+            <h2 className="text-lg sm:text-xl font-black text-white tracking-tight flex items-center space-x-2.5 min-w-0">
+              {activeType === 'movie' ? (
+                <Film className="w-6 h-6 text-purple-400 shrink-0" />
+              ) : (
+                <Clapperboard className="w-6 h-6 text-pink-400 shrink-0" />
+              )}
+              <span className="truncate">{headerTitle}</span>
             </h2>
-            <div className="flex items-center space-x-2 text-xs text-zinc-400">
-              <span className="font-mono font-bold text-[var(--tv-accent)]">
-                {filteredItems.length.toLocaleString()}
-              </span>
-              <span>titles available</span>
-            </div>
+            <span className="px-3 py-1 rounded-full bg-white/10 text-xs sm:text-sm font-mono font-bold text-zinc-200 shrink-0">
+              {formatNumber(filteredItems.length)} {filteredItems.length === 1 ? t('vod.titleSingular') : t('vod.titlePlural')}
+            </span>
           </div>
 
-          <div className="flex items-center space-x-2 text-xs">
+          <div className="flex items-center space-x-2.5 shrink-0">
+            {/* Quick Movies / Series Switch Pill */}
+            <div className="flex items-center p-1 rounded-xl bg-[#0e111a] border border-white/10">
+              <button
+                onClick={() => {
+                  setActiveType('movie');
+                  setSelectedCollection('RECENT');
+                  setSelectedGenre('ALL');
+                  setSidebarIndex(1);
+                  setFocusedIndex(0);
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-extrabold flex items-center space-x-1.5 transition-colors cursor-pointer ${
+                  activeType === 'movie'
+                    ? 'bg-gradient-to-r from-[#6d28d9] to-[#db2777] text-white shadow-sm'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Film className="w-4 h-4 shrink-0" />
+                <span>{t('vod.movies')}</span>
+              </button>
+              <button
+                onClick={() => {
+                  setActiveType('series');
+                  setSelectedCollection('RECENT');
+                  setSelectedGenre('ALL');
+                  setSidebarIndex(1);
+                  setFocusedIndex(0);
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-extrabold flex items-center space-x-1.5 transition-colors cursor-pointer ${
+                  activeType === 'series'
+                    ? 'bg-gradient-to-r from-[#6d28d9] to-[#db2777] text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Clapperboard className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('vod.series')}</span>
+              </button>
+            </div>
+
+            {/* IMDb Info Enrich Button */}
             <button
               onClick={handleBulkFetchImdb}
               disabled={isBulkFetchingImdb}
-              className={`px-3 py-1 rounded-xl font-bold flex items-center space-x-1.5 border transition-all ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 border transition-all cursor-pointer ${
                 isBulkFetchingImdb
                   ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                  : 'bg-white/5 hover:bg-white/10 text-zinc-300 hover:text-white border-white/10'
+                  : 'bg-[#0e111a] hover:bg-white/10 text-zinc-300 hover:text-white border-white/10'
               }`}
-              title="Fetch IMDb posters, ratings, and synopsis for titles in this view"
+              title={t('vod.imdbInfo')}
             >
               {isBulkFetchingImdb ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                  <span>Fetching IMDb...</span>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                  <span>{t('vod.fetchingImdb')}</span>
                 </>
               ) : (
                 <>
-                  <span className="px-1 py-0.2 rounded bg-[#f5c518] text-black font-black text-[0.625rem] leading-none">
+                  <span className="px-1 py-0.2 rounded bg-[#f5c518] text-black font-black text-[0.625rem] leading-none shrink-0">
                     IMDb
                   </span>
-                  <span>Fetch Info</span>
+                  <span>{t('vod.imdbInfo')}</span>
                 </>
               )}
             </button>
-            <span className="px-2 py-1 rounded-xl bg-white/5 border border-white/10 text-[var(--tv-accent)] font-bold hidden sm:inline">
-              60 FPS Virtualized Grid
-            </span>
           </div>
         </div>
 
-        {/* Virtualized Grid */}
-        <div className="flex-1 overflow-hidden">
+        {/* 5-Column Virtualized Poster Grid */}
+        <div ref={gridContainerRef} className="flex-1 overflow-hidden">
           {filteredItems.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-zinc-500">
-              <Film className="w-12 h-12 mb-3 stroke-[1.5]" />
-              <p className="text-sm font-semibold">No titles found matching current criteria</p>
+              <Film className="w-12 h-12 mb-3 stroke-[1.5] text-zinc-600" />
+              <p className="text-sm font-semibold">{t('vod.noTitlesFound')}</p>
+              {debouncedSearch && (
+                <p className="text-xs text-zinc-500 mt-1">
+                  {t('vod.noMatchesFor', { query: debouncedSearch })}
+                </p>
+              )}
             </div>
           ) : (
             <VirtualGrid
               items={filteredItems}
               columns={gridColumns}
-              rowHeight={Math.round(19.375 * rootFs)}
+              rowHeight={computedRowHeight}
               viewportHeight={viewportHeight}
-              focusedIndex={focusedIndex}
+              focusedIndex={activePane === 'grid' ? focusedIndex : -1}
               getItemKey={(item) => item.id}
               renderItem={(item, idx, isFocused) => {
-                const inWatchlist = watchlistIds.includes(item.id);
-                const seasonCount = item.seasons?.length || 1;
+                const inWatchlist = watchlistIds.includes(item.id) || item.inWatchlist;
                 const locked = isVodLocked(item);
                 const imdb = imdbDataMap[item.id];
                 const posterUrl = imdb?.poster || item.poster;
@@ -444,6 +906,7 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                     key={item.id}
                     onClick={() => {
                       setFocusedIndex(idx);
+                      setActivePane('grid');
                       if (locked) {
                         setPendingVodItem(item);
                         setIsPinModalOpen(true);
@@ -451,96 +914,80 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                         setSelectedVod(item);
                       }
                     }}
-                    className={`tv-card-focus group relative rounded-2xl overflow-hidden cursor-pointer flex flex-col border transition-all duration-150 h-full ${
+                    style={
                       isFocused
-                        ? 'bg-[var(--tv-accent-subtle)] border-[var(--tv-accent)] shadow-xl shadow-[var(--tv-accent-glow)] ring-1 ring-[var(--tv-accent)]'
-                        : 'bg-white/5 border-white/10 hover:border-white/20'
+                        ? { boxShadow: '0 0 0 3px #ffffff, 0 0 14px var(--tv-accent-glow)' }
+                        : undefined
+                    }
+                    className={`group relative rounded-xl overflow-hidden cursor-pointer flex flex-col border transition-colors duration-75 h-full ${
+                      isFocused
+                        ? 'border-white shadow-xl bg-[#1b2236] z-10'
+                        : 'border-white/10 hover:border-white/25 bg-[#121622]'
                     }`}
                   >
-                    {/* Poster Image */}
-                    <div className="aspect-[2/3] w-full bg-zinc-900 relative overflow-hidden shrink-0">
-                      {posterUrl ? (
+                    {/* 2:3 Vertical Poster Area */}
+                    <div className="flex-1 min-h-0 w-full bg-[#151926] relative overflow-hidden">
+                      {/* Graceful Fallback Icon & Title */}
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-zinc-800 to-zinc-950 text-zinc-400 p-3 text-center z-0">
+                        {item.type === 'movie' ? (
+                          <Film className="w-10 h-10 mb-1.5 text-purple-400 opacity-75" />
+                        ) : (
+                          <Clapperboard className="w-10 h-10 mb-1.5 text-pink-400 opacity-75" />
+                        )}
+                        <span className="text-xs sm:text-sm font-bold text-zinc-200 line-clamp-2">
+                          {item.title}
+                        </span>
+                      </div>
+
+                      {/* Crisp Poster Image */}
+                      {posterUrl && (
                         <img
                           src={posterUrl}
                           alt=""
                           loading="lazy"
                           referrerPolicy="no-referrer"
-                          onError={(e) => { (e.currentTarget as HTMLElement).style.display = 'none'; }}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLElement).style.display = 'none';
+                          }}
+                          className="absolute inset-0 w-full h-full object-cover z-10"
                         />
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-800 text-zinc-600 p-2 text-center">
-                          {item.type === 'movie' ? (
-                            <Film className="w-10 h-10 mb-1" />
-                          ) : (
-                            <Clapperboard className="w-10 h-10 mb-1" />
-                          )}
-                          <span className="text-[0.6875rem] font-bold text-zinc-500 line-clamp-2">
-                            {item.title}
-                          </span>
-                        </div>
                       )}
 
                       {/* Locked Badge Overlay */}
-                      {locked && (
-                        <div className="absolute top-2 right-2 px-1.5 py-0.5 rounded-lg bg-red-600 text-white font-bold text-[0.625rem] flex items-center space-x-1 shadow-md z-10">
-                          <Lock className="w-3 h-3" />
-                          <span>LOCKED</span>
+                      {locked ? (
+                        <div className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-red-600 text-white font-bold text-xs flex items-center space-x-1 shadow-md z-20">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>{t('common.locked')}</span>
                         </div>
-                      )}
-
-                      {/* Rating Badge (Enriched with IMDb logo) */}
-                      {ratingVal && !locked && (
-                        <div className="absolute top-2 right-2 px-1.5 py-0.5 rounded-lg bg-black/85 backdrop-blur-md flex items-center space-x-1 text-[0.6875rem] font-bold border border-white/10 shadow-md">
-                          <span className="px-1 py-0.2 rounded bg-[#f5c518] text-black font-black text-[0.5625rem] leading-none">
-                            IMDb
-                          </span>
+                      ) : ratingVal ? (
+                        /* Minimal Compact Rating Badge */
+                        <div className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/85 flex items-center space-x-1 text-xs font-bold border border-white/10 shadow-md z-20">
+                          <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
                           <span className="text-amber-400 font-mono font-extrabold">{ratingVal.toFixed(1)}</span>
                         </div>
+                      ) : null}
+
+                      {/* Subtle Bookmark Indicator */}
+                      {inWatchlist && !locked && (
+                        <div className="absolute top-2 left-2 p-1.5 rounded-md bg-amber-500 text-black shadow-md z-20">
+                          <Bookmark className="w-3.5 h-3.5 fill-black" />
+                        </div>
                       )}
-
-                      {/* Type Badge: Series vs 4K Movie */}
-                      <div className="absolute bottom-2 left-2 flex items-center space-x-1">
-                        {item.type === 'series' ? (
-                          <span className="px-1.5 py-0.5 rounded bg-purple-500/80 text-[0.625rem] font-bold text-white backdrop-blur-md">
-                            {seasonCount} {seasonCount === 1 ? 'Season' : 'Seasons'}
-                          </span>
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--tv-accent)] text-black text-[0.625rem] font-black">
-                            4K UHD
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Watchlist Toggle */}
-                      <button
-                        onClick={(e) => toggleWatchlist(item.id, e)}
-                        className={`absolute top-2 left-2 p-1.5 rounded-lg backdrop-blur-md border transition-all ${
-                          inWatchlist
-                            ? 'bg-amber-500 border-amber-400 text-black'
-                            : 'bg-black/60 border-white/20 text-white hover:bg-black/90'
-                        }`}
-                        title={inWatchlist ? 'Remove from Watchlist' : 'Add to Watchlist'}
-                      >
-                        {inWatchlist ? (
-                          <Check className="w-3 h-3 stroke-[3]" />
-                        ) : (
-                          <Plus className="w-3 h-3" />
-                        )}
-                      </button>
                     </div>
 
-                    {/* Metadata Card Footer */}
-                    <div className="p-2.5 flex-1 flex flex-col justify-between min-w-0">
-                      <div>
-                        <h4 className="text-xs font-bold text-white group-hover:text-[var(--tv-accent)] transition-colors truncate">
-                          {item.title}
-                        </h4>
-                        <div className="flex items-center space-x-1.5 text-[0.6875rem] text-zinc-400 mt-0.5">
-                          <span>{item.year || '2024'}</span>
-                          <span>•</span>
-                          <span className="truncate">{item.genre || 'Entertainment'}</span>
-                        </div>
+                    {/* Clean Bottom Title Footer Bar with Anti-Overlap Guards */}
+                    <div className="px-3 py-2.5 shrink-0 bg-[#121622] border-t border-white/5 min-h-0 flex flex-col justify-center">
+                      <h4 className="text-sm sm:text-base font-extrabold text-white group-hover:text-purple-300 transition-colors truncate min-w-0 line-clamp-1">
+                        {item.title}
+                      </h4>
+                      <div className="flex items-center space-x-1.5 text-xs sm:text-sm text-zinc-300 mt-0.5 min-w-0 truncate">
+                        <span className="shrink-0 font-mono">{item.year || '2024'}</span>
+                        {item.genre && (
+                          <>
+                            <span className="shrink-0">•</span>
+                            <span className="truncate min-w-0">{item.genre}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -549,20 +996,26 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
             />
           )}
         </div>
-      </div>
+      </main>
 
-      {/* 3. Detailed Inspector Modal for Movies & TV Series */}
+      {/* 3. Detailed Inspector Modal for Movies & TV Series (Zero-Blur for Chrome 53) */}
       {selectedVod && (() => {
         const currentImdb = imdbDataMap[selectedVod.id];
-        const backdropUrl = currentImdb?.backdrop || currentImdb?.poster || selectedVod.backdrop || selectedVod.poster;
+        const backdropUrl =
+          currentImdb?.backdrop || currentImdb?.poster || selectedVod.backdrop || selectedVod.poster;
         const displayRating = currentImdb?.rating || selectedVod.rating;
         const displayPlot = currentImdb?.plot || selectedVod.plot;
 
         return (
-          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 animate-fadeIn">
-            <div className="bg-[#121218] border border-white/15 rounded-3xl max-w-[56rem] w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl">
+          <div
+            data-tv-modal="true"
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 bg-[#000000]/85 flex items-center justify-center p-4 sm:p-6 animate-fadeIn select-none"
+          >
+            <div className="bg-[#0d1018] border border-white/15 rounded-3xl max-w-[56rem] w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl">
               {/* Header with Backdrop */}
-              <div className="relative h-[16rem] sm:h-[18rem] bg-zinc-900 shrink-0">
+              <div className="relative h-[15rem] sm:h-[17rem] bg-zinc-900 shrink-0">
                 {backdropUrl && (
                   <img
                     src={backdropUrl}
@@ -571,12 +1024,12 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                     className="w-full h-full object-cover opacity-35"
                   />
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-[#121218] via-[#121218]/50 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0d1018] via-[#0d1018]/50 to-transparent" />
 
                 {/* Close Button */}
                 <button
                   onClick={() => setSelectedVod(null)}
-                  className="absolute top-4 right-4 p-2.5 rounded-full bg-black/70 hover:bg-black/90 text-white border border-white/15 transition-colors z-10"
+                  className="tv-focusable absolute top-4 right-4 p-2.5 rounded-full bg-black/70 hover:bg-black/90 text-white border border-white/15 transition-colors z-10 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -584,12 +1037,12 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                 {/* Banner Details */}
                 <div className="absolute bottom-6 left-6 right-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                   <div className="space-y-1.5 min-w-0 flex-1 pr-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[var(--tv-accent)]">
-                      <span>{selectedVod.type === 'series' ? 'TV SERIES & SERIALS' : 'FEATURE FILM'}</span>
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-purple-400">
+                      <span>{selectedVod.type === 'series' ? t('vod.tvSeriesBadge') : t('vod.featureFilmBadge')}</span>
                       <span>•</span>
                       <span>{currentImdb?.year || selectedVod.year || '2024'}</span>
                       <span>•</span>
-                      <span>{currentImdb?.genres?.slice(0, 2).join(' / ') || selectedVod.genre || 'General'}</span>
+                      <span>{currentImdb?.genres?.slice(0, 2).join(' / ') || selectedVod.genre || t('common.general')}</span>
 
                       {/* IMDb Gold Rating Badge */}
                       {displayRating && (
@@ -603,7 +1056,7 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                       {loadingImdb && (
                         <span className="flex items-center space-x-1 text-amber-300 text-[0.6875rem] font-medium bg-amber-500/20 px-2 py-0.5 rounded-md border border-amber-500/30">
                           <Loader2 className="w-3 h-3 animate-spin" />
-                          <span>Fetching IMDb...</span>
+                          <span>{t('vod.fetchingImdb')}</span>
                         </span>
                       )}
                     </div>
@@ -626,8 +1079,8 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                           })
                           .finally(() => setLoadingImdb(false));
                       }}
-                      className="p-3 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/10 text-zinc-300 hover:text-white transition-all"
-                      title="Re-query IMDb & TMDB catalog for this title"
+                      className="tv-focusable p-3 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/10 text-zinc-300 hover:text-white transition-all cursor-pointer"
+                      title={t('vod.imdbInfo')}
                     >
                       <Sparkles className="w-5 h-5 text-amber-400" />
                     </button>
@@ -638,42 +1091,42 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                           onPlayVod(selectedVod);
                           setSelectedVod(null);
                         }}
-                        className="tv-focusable flex items-center space-x-2 px-6 py-3 rounded-2xl bg-[var(--tv-accent)] text-black font-extrabold text-sm shadow-xl shadow-[var(--tv-accent-glow)] hover:scale-105 transition-all"
+                        className="tv-focusable flex items-center space-x-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-[#6d28d9] to-[#db2777] text-white font-extrabold text-sm shadow-xl hover:scale-105 transition-all cursor-pointer"
                       >
-                        <Play className="w-5 h-5 fill-black" />
-                        <span>Watch Movie</span>
+                        <Play className="w-5 h-5 fill-white" />
+                        <span>{t('vod.watchMovie')}</span>
                       </button>
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Content Body: Movie Synopsis OR Series Season/Episode Browser */}
+              {/* Content Body */}
               <div className="p-6 overflow-y-auto space-y-5 flex-1">
-                {/* IMDb Technical & Production Metadata Grid */}
+                {/* IMDb Production & Technical Details */}
                 {currentImdb && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-white/5 border border-white/10 text-xs">
                     {currentImdb.director && (
                       <div>
-                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">Director</div>
+                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">{t('vod.director')}</div>
                         <div className="font-semibold text-white mt-0.5 truncate">{currentImdb.director}</div>
                       </div>
                     )}
                     {currentImdb.cast && currentImdb.cast.length > 0 && (
                       <div className="sm:col-span-2">
-                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">Cast</div>
+                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">{t('vod.cast')}</div>
                         <div className="font-semibold text-white mt-0.5 truncate">{currentImdb.cast.join(', ')}</div>
                       </div>
                     )}
                     {currentImdb.runtime && (
                       <div>
-                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">Runtime</div>
+                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">{t('vod.runtime')}</div>
                         <div className="font-semibold text-white mt-0.5">{currentImdb.runtime}</div>
                       </div>
                     )}
                     {currentImdb.imdbId && (
                       <div>
-                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">IMDb ID</div>
+                        <div className="text-[0.6875rem] uppercase font-bold text-zinc-400 tracking-wider">{t('vod.imdbId')}</div>
                         <div className="font-mono font-bold text-amber-400 mt-0.5">{currentImdb.imdbId}</div>
                       </div>
                     )}
@@ -683,16 +1136,16 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                 {/* Synopsis */}
                 <div>
                   <h3 className="text-xs font-bold text-zinc-400 uppercase tracking-wider mb-1.5 flex items-center space-x-2">
-                    <span>Synopsis & Information</span>
+                    <span>{t('vod.synopsisHeading')}</span>
                     {currentImdb?.imdbId && (
                       <span className="text-[0.625rem] px-1.5 py-0.2 rounded bg-[#f5c518] text-black font-black">
-                        Verified IMDb
+                        {t('vod.verifiedImdb')}
                       </span>
                     )}
                   </h3>
                   <p className="text-sm text-zinc-300 leading-relaxed">
                     {displayPlot ||
-                      `${selectedVod.title} is now streaming in ultra-high definition with full surround audio fidelity and HDR dynamic range enhancement.`}
+                      `${selectedVod.title} — ${t('vod.verifiedImdb')}`}
                   </p>
                 </div>
 
@@ -700,35 +1153,34 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                 {selectedVod.type === 'series' && selectedVod.seasons && selectedVod.seasons.length > 0 && (
                   <div className="space-y-4">
                     {/* Season Tabs */}
-                    <div className="flex items-center space-x-2 border-b border-white/10 pb-3 overflow-x-auto">
-                      <span className="text-xs font-bold text-zinc-400 mr-2 shrink-0">Season:</span>
+                    <div className="flex items-center space-x-2.5 border-b border-white/10 pb-3.5 overflow-x-auto">
+                      <span className="text-sm font-bold text-zinc-300 mr-2 shrink-0">{t('vod.seasonLabel')}</span>
                       {selectedVod.seasons.map((season) => (
                         <button
                           key={season.seasonNumber}
                           onClick={() => setSelectedSeason(season.seasonNumber)}
-                          className={`tv-focusable px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-all ${
+                          className={`tv-focusable px-4 py-2 rounded-xl text-sm font-bold shrink-0 transition-colors cursor-pointer ${
                             selectedSeason === season.seasonNumber
-                              ? 'bg-[var(--tv-accent)] text-black font-extrabold shadow-md'
-                              : 'bg-white/5 text-zinc-300 hover:bg-white/10'
+                              ? 'bg-gradient-to-r from-[#6d28d9] to-[#db2777] text-white font-extrabold shadow-md'
+                              : 'bg-white/5 text-zinc-200 hover:bg-white/10'
                           }`}
                         >
-                          Season {season.seasonNumber}
+                          {t('vod.seasonNum', { num: season.seasonNumber })}
                         </button>
                       ))}
                     </div>
 
                     {/* Episode List */}
                     <div>
-                      <h4 className="text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">
-                        Episodes (
-                        {
-                          selectedVod.seasons.find((s) => s.seasonNumber === selectedSeason)
-                            ?.episodes.length || 0
-                        }{' '}
-                        available)
+                      <h4 className="text-sm font-bold text-zinc-300 uppercase tracking-wider mb-3">
+                        {t('vod.episodesCount', {
+                          count:
+                            selectedVod.seasons.find((s) => s.seasonNumber === selectedSeason)
+                              ?.episodes.length || 0,
+                        })}
                       </h4>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {selectedVod.seasons
                           .find((s) => s.seasonNumber === selectedSeason)
                           ?.episodes.map((ep) => (
@@ -738,19 +1190,19 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
                                 onPlayVod(selectedVod, ep.streamUrl);
                                 setSelectedVod(null);
                               }}
-                              className="tv-focusable p-3 rounded-xl bg-white/5 border border-white/10 hover:border-[var(--tv-accent)] flex items-center justify-between cursor-pointer group transition-all"
+                              className="tv-focusable min-h-[3.5rem] px-4 py-3 rounded-xl bg-[#171b26] border border-white/10 hover:border-purple-400 flex items-center justify-between cursor-pointer group transition-colors"
                             >
                               <div className="flex items-center space-x-3 min-w-0 pr-2">
-                                <span className="font-mono text-xs font-bold text-[var(--tv-accent)] shrink-0">
+                                <span className="font-mono text-sm font-extrabold text-purple-300 shrink-0">
                                   E{ep.episodeNumber.toString().padStart(2, '0')}
                                 </span>
-                                <span className="text-xs font-semibold text-white group-hover:text-[var(--tv-accent)] truncate">
+                                <span className="text-sm sm:text-base font-semibold text-white group-hover:text-purple-300 truncate">
                                   {ep.title}
                                 </span>
                               </div>
 
-                              <button className="p-1.5 rounded-lg bg-[var(--tv-accent)] text-black shrink-0">
-                                <Play className="w-3.5 h-3.5 fill-black" />
+                              <button className="p-2 rounded-lg bg-gradient-to-r from-[#6d28d9] to-[#db2777] text-white shrink-0">
+                                <Play className="w-4 h-4 fill-white" />
                               </button>
                             </div>
                           ))}
@@ -780,9 +1232,13 @@ export const VodBrowser: React.FC<VodBrowserProps> = ({
           setPendingVodItem(null);
         }}
         correctPin={settings?.parentalPin || '0000'}
-        targetName={pendingVodItem ? `${pendingVodItem.title} (${pendingVodItem.genre || 'VOD'})` : 'Restricted Title'}
-        description="Enter your 4-digit security PIN to unlock this protected on-demand movie or TV series."
+        targetName={
+          pendingVodItem
+            ? `${pendingVodItem.title} (${pendingVodItem.genre || t('vod.onDemand')})`
+            : t('vod.protectedVod')
+        }
+        description={t('pin.defaultDescription')}
       />
     </div>
   );
-};
+});

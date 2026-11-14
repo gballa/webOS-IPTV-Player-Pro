@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Lock, Unlock, X, ShieldAlert, Check, Delete, RotateCcw } from 'lucide-react';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
+import { useTranslation } from '../../i18n';
 
 interface PinEntryModalProps {
   isOpen: boolean;
@@ -17,10 +18,11 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
   onClose,
   onSuccess,
   correctPin,
-  title = 'Parental Security Lock',
-  description = 'Enter your 4-digit security PIN to access protected content.',
+  title,
+  description,
   targetName,
 }) => {
+  const { t } = useTranslation();
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isShaking, setIsShaking] = useState(false);
@@ -54,7 +56,7 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
         }, 150);
       } else {
         // Error
-        setError('Incorrect security PIN. Please try again.');
+        setError(t('pin.incorrect'));
         setIsShaking(true);
         setTimeout(() => {
           setIsShaking(false);
@@ -74,11 +76,13 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
     setPin('');
   };
 
-  // TV Remote Listener
+  // TV Remote & Keyboard Listener (preempts background views and prevents double button clicks)
   useEffect(() => {
     if (!isOpen) return;
 
-    const unsubscribe = globalRemote.subscribe((event: RemoteEvent) => {
+    const unsubscribe = (globalRemote.subscribe as any)((event: RemoteEvent) => {
+      event.stopDefaultNavigation?.();
+      event.stopPropagation?.();
       switch (event.action) {
         case 'NUMBER':
           if (event.numberKey !== undefined && event.numberKey >= 0 && event.numberKey <= 9) {
@@ -112,52 +116,34 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
           }
           break;
       }
-    });
+    }, true);
 
     return () => unsubscribe();
   }, [isOpen, pin, keypadIndex, correctPin, rememberSession]);
 
-  // Physical Keyboard listener
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key >= '0' && e.key <= '9') {
-        e.preventDefault();
-        handleDigit(e.key);
-      } else if (e.key === 'Backspace') {
-        e.preventDefault();
-        handleBackspace();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, pin, correctPin, rememberSession]);
-
   if (!isOpen) return null;
 
+  const effectiveTitle = title || t('pin.title');
+  const effectiveDescription = description || t('pin.defaultDescription');
+
   const keypadLayout = [
-    { label: '1', value: '1' },
-    { label: '2', value: '2' },
-    { label: '3', value: '3' },
-    { label: '4', value: '4' },
-    { label: '5', value: '5' },
-    { label: '6', value: '6' },
-    { label: '7', value: '7' },
-    { label: '8', value: '8' },
-    { label: '9', value: '9' },
-    { label: 'Clear', action: handleClear, icon: <RotateCcw className="w-4 h-4" /> },
-    { label: '0', value: '0' },
-    { label: 'Del', action: handleBackspace, icon: <Delete className="w-4 h-4" /> },
+    { key: '1', label: '1', value: '1' },
+    { key: '2', label: '2', value: '2' },
+    { key: '3', label: '3', value: '3' },
+    { key: '4', label: '4', value: '4' },
+    { key: '5', label: '5', value: '5' },
+    { key: '6', label: '6', value: '6' },
+    { key: '7', label: '7', value: '7' },
+    { key: '8', label: '8', value: '8' },
+    { key: '9', label: '9', value: '9' },
+    { key: 'clear', label: t('common.clear'), action: handleClear, icon: <RotateCcw className="w-4 h-4" /> },
+    { key: '0', label: '0', value: '0' },
+    { key: 'del', label: t('common.del'), action: handleBackspace, icon: <Delete className="w-4 h-4" /> },
   ];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-xl select-none p-4 animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 select-none p-4 animate-fadeIn"
       onClick={onClose}
     >
       <div
@@ -168,18 +154,18 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
       >
         {/* Header with Lock Icon */}
         <div className="w-full flex items-center justify-between pb-2 border-b border-white/10">
-          <div className="flex items-center space-x-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-red-500/20 border border-red-500/40 flex items-center justify-center text-red-400 shadow-lg shadow-red-500/20">
+          <div className="flex items-center space-x-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-2xl bg-red-500/20 border border-red-500/40 flex items-center justify-center text-red-400 shadow-lg shadow-red-500/20 shrink-0">
               <Lock className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="text-base font-extrabold text-white tracking-tight">{title}</h3>
-              <p className="text-[11px] text-zinc-400">Restricted Broadcast Access</p>
+            <div className="min-w-0">
+              <h3 className="text-base font-extrabold text-white tracking-tight truncate">{effectiveTitle}</h3>
+              <p className="text-[11px] text-zinc-400 truncate">{t('pin.restrictedAccess')}</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="tv-focusable p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-400 hover:text-white transition-colors"
+            className="tv-focusable p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-400 hover:text-white transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -189,11 +175,11 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
         <div className="text-center space-y-1 w-full px-2">
           {targetName && (
             <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-red-500/15 border border-red-500/30 text-red-300 text-xs font-bold mb-1">
-              <ShieldAlert className="w-3.5 h-3.5" />
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate max-w-[280px]">{targetName}</span>
             </div>
           )}
-          <p className="text-xs text-zinc-300 leading-relaxed">{description}</p>
+          <p className="text-xs text-zinc-300 leading-relaxed">{effectiveDescription}</p>
         </div>
 
         {/* 4 Digit Display Pills */}
@@ -228,7 +214,7 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
             const isFocused = keypadIndex === idx;
             return (
               <button
-                key={btn.label}
+                key={btn.key}
                 ref={(el) => { buttonRefs.current[idx] = el; }}
                 type="button"
                 onClick={() => {
@@ -251,18 +237,18 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
         </div>
 
         {/* Session Unlock Option */}
-        <div className="w-full pt-2 border-t border-white/10 flex items-center justify-between text-xs text-zinc-400">
-          <label className="flex items-center space-x-2 cursor-pointer hover:text-white transition-colors">
+        <div className="w-full pt-2 border-t border-white/10 flex items-center justify-between text-xs text-zinc-400 gap-2">
+          <label className="flex items-center space-x-2 cursor-pointer hover:text-white transition-colors min-w-0">
             <input
               type="checkbox"
               checked={rememberSession}
               onChange={(e) => setRememberSession(e.target.checked)}
-              className="w-4 h-4 rounded border-white/20 accent-[var(--tv-accent)]"
+              className="w-4 h-4 rounded border-white/20 accent-[var(--tv-accent)] shrink-0"
             />
-            <span className="text-[11px]">Keep unlocked for this session</span>
+            <span className="text-[11px] truncate">{t('pin.keepUnlockedSession')}</span>
           </label>
 
-          <span className="text-[10px] font-mono text-zinc-500">Remote: 0–9</span>
+          <span className="text-[10px] font-mono text-zinc-500 shrink-0">{t('pin.remoteHint')}</span>
         </div>
       </div>
     </div>

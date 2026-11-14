@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, CornerDownLeft, Play, Pause, FastForward, Rewind } from 'lucide-react';
 import { globalRemote, RemoteAction } from '../../services/RemoteController';
+import { useTranslation } from '../../i18n';
 
 interface RemoteSimModalProps {
   isOpen: boolean;
@@ -8,6 +9,7 @@ interface RemoteSimModalProps {
 }
 
 export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose }) => {
+  const { t } = useTranslation();
   if (!isOpen) return null;
 
   const trigger = (action: RemoteAction, num?: number) => {
@@ -15,20 +17,20 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85">
       <div className="bg-[#141419] border border-white/20 rounded-3xl p-6 w-[400px] shadow-2xl relative select-none">
         {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-white/10">
-          <div>
+          <div className="min-w-0">
             <h3 className="text-base font-bold text-white flex items-center space-x-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
-              <span>webOS Magic Remote Sim</span>
+              <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
+              <span className="truncate">{t('remote.title')}</span>
             </h3>
-            <p className="text-xs text-zinc-400">Simulate physical LG remote buttons</p>
+            <p className="text-xs text-zinc-400 truncate">{t('remote.subtitle')}</p>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white"
+            className="p-1.5 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -47,14 +49,14 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
                 {num}
               </button>
             ))}
-            <div className="flex items-center justify-center text-[10px] text-zinc-500">INFO</div>
+            <div className="flex items-center justify-center text-[10px] text-zinc-500 truncate">{t('remote.info')}</div>
             <button
               onClick={() => trigger('NUMBER', 0)}
               className="py-2.5 bg-white/5 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-lg text-sm font-bold text-white transition-colors"
             >
               0
             </button>
-            <div className="flex items-center justify-center text-[10px] text-zinc-500">GUIDE</div>
+            <div className="flex items-center justify-center text-[10px] text-zinc-500 truncate">{t('remote.guide')}</div>
           </div>
 
           {/* D-Pad Controller */}
@@ -62,7 +64,7 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
             {/* UP */}
             <button
               onClick={() => trigger('UP')}
-              title="Remote Up"
+              title={t('remote.upTitle')}
               className="absolute top-2 left-1/2 -translate-x-1/2 p-2 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-full text-zinc-200"
             >
               <ChevronUp className="w-6 h-6" />
@@ -70,7 +72,7 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
             {/* DOWN */}
             <button
               onClick={() => trigger('DOWN')}
-              title="Remote Down"
+              title={t('remote.downTitle')}
               className="absolute bottom-2 left-1/2 -translate-x-1/2 p-2 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-full text-zinc-200"
             >
               <ChevronDown className="w-6 h-6" />
@@ -78,7 +80,7 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
             {/* LEFT */}
             <button
               onClick={() => trigger('LEFT')}
-              title="Remote Left"
+              title={t('remote.leftTitle')}
               className="absolute left-2 top-1/2 -translate-y-1/2 p-2 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-full text-zinc-200"
             >
               <ChevronLeft className="w-6 h-6" />
@@ -86,7 +88,7 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
             {/* RIGHT */}
             <button
               onClick={() => trigger('RIGHT')}
-              title="Remote Right"
+              title={t('remote.rightTitle')}
               className="absolute right-2 top-1/2 -translate-y-1/2 p-2 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-full text-zinc-200"
             >
               <ChevronRight className="w-6 h-6" />
@@ -94,10 +96,10 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
             {/* CENTER OK */}
             <button
               onClick={() => trigger('ENTER')}
-              title="Remote OK / Select"
+              title={t('remote.okTitle')}
               className="w-16 h-16 rounded-full bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-black font-extrabold text-sm flex items-center justify-center shadow-lg shadow-cyan-500/30 transition-transform"
             >
-              OK
+              {t('common.ok')}
             </button>
           </div>
 
@@ -105,22 +107,22 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
           <div className="grid grid-cols-3 gap-2">
             <button
               onClick={() => trigger('BACK')}
-              className="py-2.5 px-3 bg-red-500/20 border border-red-500/30 hover:bg-red-500/30 active:bg-red-500 active:text-white rounded-lg text-xs font-bold text-red-300 flex items-center justify-center space-x-1"
+              className="py-2.5 px-3 bg-red-500/20 border border-red-500/30 hover:bg-red-500/30 active:bg-red-500 active:text-white rounded-lg text-xs font-bold text-red-300 flex items-center justify-center space-x-1 min-w-0"
             >
-              <CornerDownLeft className="w-3.5 h-3.5" />
-              <span>BACK</span>
+              <CornerDownLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('common.back')}</span>
             </button>
             <button
               onClick={() => trigger('CH_UP')}
-              className="py-2.5 bg-white/5 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-lg text-xs font-bold text-zinc-200"
+              className="py-2.5 bg-white/5 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-lg text-xs font-bold text-zinc-200 truncate"
             >
-              CH +
+              {t('remote.chPlus')}
             </button>
             <button
               onClick={() => trigger('CH_DOWN')}
-              className="py-2.5 bg-white/5 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-lg text-xs font-bold text-zinc-200"
+              className="py-2.5 bg-white/5 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-lg text-xs font-bold text-zinc-200 truncate"
             >
-              CH -
+              {t('remote.chMinus')}
             </button>
           </div>
 
@@ -128,31 +130,31 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
           <div className="grid grid-cols-4 gap-2 pt-1">
             <button
               onClick={() => trigger('RED')}
-              className="py-2 rounded-lg bg-red-600 hover:bg-red-500 active:scale-95 text-[11px] font-bold text-white shadow-md shadow-red-600/20"
-              title="Red Key: Open EPG"
+              className="py-2 rounded-lg bg-red-600 hover:bg-red-500 active:scale-95 text-[11px] font-bold text-white shadow-md shadow-red-600/20 truncate"
+              title={t('remote.epgTitle')}
             >
-              EPG
+              {t('remote.epg')}
             </button>
             <button
               onClick={() => trigger('GREEN')}
-              className="py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-[11px] font-bold text-white shadow-md shadow-emerald-600/20"
-              title="Green Key: Toggle Favorite"
+              className="py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-[11px] font-bold text-white shadow-md shadow-emerald-600/20 truncate"
+              title={t('remote.favTitle')}
             >
-              FAV
+              {t('remote.fav')}
             </button>
             <button
               onClick={() => trigger('YELLOW')}
-              className="py-2 rounded-lg bg-yellow-500 hover:bg-yellow-400 active:scale-95 text-[11px] font-bold text-black shadow-md shadow-yellow-500/20"
-              title="Yellow Key: OSD Stream Info"
+              className="py-2 rounded-lg bg-yellow-500 hover:bg-yellow-400 active:scale-95 text-[11px] font-bold text-black shadow-md shadow-yellow-500/20 truncate"
+              title={t('remote.osdTitle')}
             >
-              OSD
+              {t('remote.osd')}
             </button>
             <button
               onClick={() => trigger('BLUE')}
-              className="py-2 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-[11px] font-bold text-white shadow-md shadow-blue-600/20"
-              title="Blue Key: Settings"
+              className="py-2 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-95 text-[11px] font-bold text-white shadow-md shadow-blue-600/20 truncate"
+              title={t('remote.setupTitle')}
             >
-              SETUP
+              {t('remote.setup')}
             </button>
           </div>
 
@@ -160,28 +162,28 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
           <div className="flex items-center justify-around pt-1 border-t border-white/10">
             <button
               onClick={() => trigger('REWIND')}
-              title="Seek -10s"
+              title={t('remote.seekBackTitle')}
               className="p-2 hover:bg-white/10 rounded-lg text-zinc-300"
             >
               <Rewind className="w-4 h-4" />
             </button>
             <button
               onClick={() => trigger('PLAY')}
-              title="Play"
+              title={t('remote.playTitle')}
               className="p-2 hover:bg-white/10 rounded-lg text-zinc-300"
             >
               <Play className="w-4 h-4" />
             </button>
             <button
               onClick={() => trigger('PAUSE')}
-              title="Pause (DVR timeshift)"
+              title={t('remote.pauseTitle')}
               className="p-2 hover:bg-white/10 rounded-lg text-zinc-300"
             >
               <Pause className="w-4 h-4" />
             </button>
             <button
               onClick={() => trigger('FAST_FORWARD')}
-              title="Seek +10s"
+              title={t('remote.seekFwdTitle')}
               className="p-2 hover:bg-white/10 rounded-lg text-zinc-300"
             >
               <FastForward className="w-4 h-4" />
@@ -190,7 +192,7 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
         </div>
 
         <div className="pt-2 text-center text-[10px] text-zinc-500 border-t border-white/5">
-          Tip: You can also use PC keyboard arrows, Enter, Backspace/Esc, and 0-9.
+          {t('remote.footerTip')}
         </div>
       </div>
     </div>

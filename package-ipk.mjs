@@ -7,7 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 
-const PKG_ID = 'com.theiptvplayer.pro';
+const PKG_ID = 'com.theiptvplayerpro.app';
 const VERSION = '1.0.0';
 const IPK_NAME = `${PKG_ID}_${VERSION}_all.ipk`;
 
@@ -19,11 +19,16 @@ if (!fs.existsSync('dist')) {
   execSync('npm run build', { stdio: 'inherit' });
 }
 
-// Copy appinfo.json and icons to dist/
+// Copy appinfo.json and webOS assets/ to dist/
 fs.copyFileSync('appinfo.json', 'dist/appinfo.json');
-if (fs.existsSync('icon.png')) fs.copyFileSync('icon.png', 'dist/icon.png');
-if (fs.existsSync('largeIcon.png')) fs.copyFileSync('largeIcon.png', 'dist/largeIcon.png');
-if (fs.existsSync('app-icon.svg')) fs.copyFileSync('app-icon.svg', 'dist/app-icon.svg');
+const distAssetsDir = path.join('dist', 'assets');
+fs.mkdirSync(distAssetsDir, { recursive: true });
+for (const iconFile of ['icon.png', 'largeIcon.png', 'icon-512.png']) {
+  const srcPath = path.join('assets', iconFile);
+  if (fs.existsSync(srcPath)) {
+    fs.copyFileSync(srcPath, path.join(distAssetsDir, iconFile));
+  }
+}
 
 // Check if official ares-package is available
 let aresAvailable = false;

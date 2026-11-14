@@ -21,7 +21,7 @@ node generate-icons.mjs
 echo "[4/4] Generating installable webOS .ipk package..."
 node package-ipk.mjs
 
-IPK_FILE="com.theiptvplayer.pro_1.0.0_all.ipk"
+IPK_FILE="com.theiptvplayerpro.app_1.0.0_all.ipk"
 
 if [ -f "$IPK_FILE" ]; then
   echo ""
@@ -36,8 +36,8 @@ if [ "$1" == "--install" ]; then
   echo "Deploying $IPK_FILE to LG TV device '$DEVICE'..."
   if command -v ares-install &> /dev/null; then
     ares-install -d "$DEVICE" "$IPK_FILE"
-    echo "Cold-launching com.theiptvplayer.pro on '$DEVICE'..."
-    ares-launch -d "$DEVICE" com.theiptvplayer.pro
+    echo "Cold-launching com.theiptvplayerpro.app on '$DEVICE'..."
+    ares-launch -d "$DEVICE" com.theiptvplayerpro.app
   else
     echo "ares-install not found. You can install '$IPK_FILE' via webOS Dev Manager or Homebrew Channel."
   fi

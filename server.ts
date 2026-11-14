@@ -1,4 +1,7 @@
 import express from 'express';
+import dns from 'dns';
+import http from 'http';
+import https from 'https';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
@@ -106,6 +109,195 @@ Guide users on finding live events, kickoff times, broadcast quality, and config
       error: err.message || 'Failed to process chat request through Gemini API.',
     });
   }
+});
+
+// Set default high-speed public DNS resolvers (Cloudflare 1.1.1.1 & Google 8.8.8.8)
+try {
+  dns.setServers(['1.1.1.1', '8.8.8.8', '1.0.0.1', '8.8.4.4']);
+} catch {}
+
+app.post('/api/dns/config', (req, res) => {
+  try {
+    const servers: string[] = Array.isArray(req.body?.servers)
+      ? req.body.servers
+      : [req.body?.primaryDns || '1.1.1.1', req.body?.secondaryDns || '8.8.8.8'];
+    const valid = servers.filter((s) => typeof s === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s.trim()));
+    if (valid.length > 0) {
+      dns.setServers(valid);
+    }
+    res.json({ success: true, servers: dns.getServers() });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/dns/resolve', (req, res) => {
+  const hostname = ((req.query.hostname as string) || '').trim();
+  const overrideServer = ((req.query.server as string) || '').trim();
+  if (!hostname) {
+    return res.status(400).json({ success: false, error: 'Missing hostname' });
+  }
+  const startMs = Date.now();
+  let resolver: dns.Resolver | typeof dns = dns;
+  let usedServer = dns.getServers()[0] || '1.1.1.1';
+  if (overrideServer && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(overrideServer)) {
+    try {
+      const r = new dns.Resolver();
+      r.setServers(overrideServer === '4.4.4.4' ? ['4.4.4.4', '8.8.4.4'] : [overrideServer]);
+      resolver = r;
+      usedServer = overrideServer;
+    } catch {}
+  }
+  resolver.resolve4(hostname, (err, addresses) => {
+    const latencyMs = Math.max(1, Date.now() - startMs);
+    if (err || !addresses || addresses.length === 0) {
+      return res.json({ success: false, hostname, server: usedServer, latencyMs, error: err?.message });
+    }
+    res.json({ success: true, hostname, ips: addresses, server: usedServer, latencyMs, ttl: 300 });
+  });
+});
+
+app.get('/api/dns/proxy', (req, res) => {
+  const targetUrlStr = req.query.url as string;
+  const uaParam = (req.query.ua as string) || 'tivimate';
+  if (!targetUrlStr) {
+    return res.status(400).json({ error: 'Missing url parameter' });
+  }
+
+  const uaMap: Record<string, string> = {
+    tivimate: 'TiviMate/4.7.0 (Linux; Android 11; TV)',
+    vlc: 'VLC/3.0.20 LibVLC/3.0.20',
+    smarters: 'IPTVSmartersPro/3.1.5 (iPad; iOS 16.5)',
+    mag254: 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
+    default: (req.headers['user-agent'] as string) || 'webOS-IPTV-Player-Pro/1.0',
+  };
+  const spoofedUa = uaMap[uaParam] || uaMap.tivimate;
+  const proxyBaseUrl = `/api/dns/proxy?ua=${encodeURIComponent(uaParam)}&url=`;
+
+  const rewriteHlsManifest = (manifestText: string, baseUrlStr: string) => {
+    return manifestText
+      .split(/\r?\n/)
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        if (trimmed.startsWith('#')) {
+          if (trimmed.includes('URI="')) {
+            return line.replace(/URI="([^"]+)"/g, (_m, uriVal) => {
+              try {
+                const absUri = new URL(uriVal, baseUrlStr).toString();
+                return `URI="${proxyBaseUrl}${encodeURIComponent(absUri)}"`;
+              } catch {
+                return _m;
+              }
+            });
+          }
+          return line;
+        }
+        try {
+          const absSegUrl = new URL(trimmed, baseUrlStr).toString();
+          return `${proxyBaseUrl}${encodeURIComponent(absSegUrl)}`;
+        } catch {
+          return line;
+        }
+      })
+      .join('\n');
+  };
+
+  const fetchUpstreamWithDns = (urlStr: string, redirectDepth: number) => {
+    if (redirectDepth > 5) {
+      if (!res.headersSent) res.status(502).json({ error: 'Too many redirects' });
+      return;
+    }
+    try {
+      const targetUrl = new URL(urlStr);
+      const isHttps = targetUrl.protocol === 'https:';
+      const client = isHttps ? https : http;
+
+      dns.resolve4(targetUrl.hostname, (dnsErr, addresses) => {
+        const resolvedIp = !dnsErr && addresses && addresses[0] ? addresses[0] : targetUrl.hostname;
+        const reqHeaders: Record<string, string> = {
+          Host: targetUrl.host,
+          'User-Agent': spoofedUa,
+          Accept: (req.headers['accept'] as string) || '*/*',
+        };
+        if (req.headers['range']) {
+          reqHeaders['Range'] = req.headers['range'] as string;
+        }
+
+        const proxyReq = client.request(
+          {
+            protocol: targetUrl.protocol,
+            hostname: resolvedIp,
+            port: targetUrl.port || (isHttps ? 443 : 80),
+            path: targetUrl.pathname + targetUrl.search,
+            method: 'GET',
+            servername: targetUrl.hostname,
+            rejectUnauthorized: false,
+            headers: reqHeaders,
+          },
+          (proxyRes) => {
+            const status = proxyRes.statusCode || 200;
+            if ([301, 302, 303, 307, 308].includes(status) && proxyRes.headers.location) {
+              proxyRes.resume();
+              try {
+                const nextUrl = new URL(proxyRes.headers.location, urlStr).toString();
+                fetchUpstreamWithDns(nextUrl, redirectDepth + 1);
+                return;
+              } catch {}
+            }
+
+            const cType = (proxyRes.headers['content-type'] || '').toLowerCase();
+            const isHlsManifest =
+              targetUrl.pathname.toLowerCase().includes('.m3u8') ||
+              cType.includes('mpegurl') ||
+              cType.includes('x-mpegurl');
+
+            if (isHlsManifest && status >= 200 && status < 300) {
+              const chunks: Buffer[] = [];
+              let totalLen = 0;
+              proxyRes.on('data', (chunk) => {
+                totalLen += chunk.length;
+                if (totalLen <= 5 * 1024 * 1024) chunks.push(chunk);
+              });
+              proxyRes.on('end', () => {
+                const rawText = Buffer.concat(chunks).toString('utf8');
+                const isHlsStream =
+                  rawText.includes('#EXT-X-TARGETDURATION') ||
+                  rawText.includes('#EXT-X-STREAM-INF') ||
+                  rawText.includes('#EXT-X-MEDIA-SEQUENCE');
+                const finalBody = isHlsStream ? rewriteHlsManifest(rawText, urlStr) : rawText;
+                res.writeHead(status, {
+                  'Access-Control-Allow-Origin': '*',
+                  'Content-Type': proxyRes.headers['content-type'] || 'application/vnd.apple.mpegurl',
+                  'Cache-Control': 'no-cache',
+                });
+                res.end(finalBody);
+              });
+              return;
+            }
+
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'application/octet-stream');
+            if (proxyRes.headers['content-length']) {
+              res.setHeader('Content-Length', proxyRes.headers['content-length']);
+            }
+            res.status(status);
+            proxyRes.pipe(res);
+          }
+        );
+
+        proxyReq.on('error', (err) => {
+          if (!res.headersSent) res.status(502).json({ error: err.message });
+        });
+        req.on('close', () => proxyReq.abort());
+        proxyReq.end();
+      });
+    } catch {
+      if (!res.headersSent) res.status(400).json({ error: 'Invalid URL' });
+    }
+  };
+
+  fetchUpstreamWithDns(targetUrlStr, 0);
 });
 
 // Proxy endpoint for remote M3U playlist URLs to prevent CORS blocks on TV browsers

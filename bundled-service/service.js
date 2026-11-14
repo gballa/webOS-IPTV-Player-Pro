@@ -8,6 +8,8 @@
  */
 
 const http = require('http');
+const https = require('https');
+const dns = require('dns');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -15,6 +17,48 @@ const os = require('os');
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 8080;
 const STORAGE_FILE = '/tmp/webos_iptv_credentials.json';
 const UPLOAD_FILE_PATH = '/tmp/uploaded_playlist.m3u';
+const DNS_CONFIG_FILE = '/tmp/webos_iptv_dns.json';
+
+// Active DNS Resolver Configuration (Default: Cloudflare 1.1.1.1 & Google 8.8.8.8)
+let activeDnsConfig = {
+  enabled: true,
+  provider: 'cloudflare',
+  primaryDns: '1.1.1.1',
+  secondaryDns: '8.8.8.8',
+  servers: ['1.1.1.1', '8.8.8.8'],
+};
+
+function applyNodeDnsServers(servers) {
+  try {
+    if (Array.isArray(servers) && servers.length > 0 && typeof dns.setServers === 'function') {
+      const valid = servers.filter(function (s) {
+        return typeof s === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s.trim());
+      });
+      if (valid.length > 0) {
+        dns.setServers(valid);
+        activeDnsConfig.servers = valid;
+        return true;
+      }
+    }
+  } catch (e) {
+    // Fallback if dns.setServers is restricted
+  }
+  return false;
+}
+
+try {
+  if (fs.existsSync(DNS_CONFIG_FILE)) {
+    const rawDns = fs.readFileSync(DNS_CONFIG_FILE, 'utf8');
+    const parsedDns = JSON.parse(rawDns);
+    if (parsedDns && typeof parsedDns === 'object') {
+      activeDnsConfig = Object.assign({}, activeDnsConfig, parsedDns);
+    }
+  }
+} catch (e) {}
+
+if (activeDnsConfig.enabled && activeDnsConfig.servers && activeDnsConfig.servers.length > 0) {
+  applyNodeDnsServers(activeDnsConfig.servers);
+}
 
 // In-memory store for pushed credentials & uploaded M3U
 let latestCredentials = null;
@@ -881,6 +925,297 @@ const server = http.createServer((req, res) => {
     } catch (e) {}
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true }));
+    return;
+  }
+
+  // 9. API: DNS Status & Active Servers
+  if (req.method === 'GET' && pathname === '/api/dns/status') {
+    let currentServers = activeDnsConfig.servers || ['1.1.1.1', '8.8.8.8'];
+    try {
+      if (typeof dns.getServers === 'function') {
+        currentServers = dns.getServers();
+      }
+    } catch (e) {}
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      config: activeDnsConfig,
+      osDnsServers: currentServers,
+    }));
+    return;
+  }
+
+  // 10. API: Update DNS Servers (1.1.1.1, 8.8.8.8, 4.4.4.4, 9.9.9.9, etc.)
+  if (req.method === 'POST' && pathname === '/api/dns/config') {
+    let body = '';
+    req.on('data', function (chunk) { body += chunk; });
+    req.on('end', function () {
+      try {
+        const parsed = JSON.parse(body);
+        activeDnsConfig = {
+          enabled: parsed.enabled !== false,
+          provider: parsed.provider || 'cloudflare',
+          primaryDns: parsed.primaryDns || '1.1.1.1',
+          secondaryDns: parsed.secondaryDns || '8.8.8.8',
+          servers: Array.isArray(parsed.servers) && parsed.servers.length > 0
+            ? parsed.servers
+            : [parsed.primaryDns || '1.1.1.1', parsed.secondaryDns || '8.8.8.8'],
+        };
+
+        if (activeDnsConfig.enabled) {
+          applyNodeDnsServers(activeDnsConfig.servers);
+        }
+
+        try {
+          fs.writeFileSync(DNS_CONFIG_FILE, JSON.stringify(activeDnsConfig), 'utf8');
+        } catch (e) {}
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success: true,
+          config: activeDnsConfig,
+          servers: typeof dns.getServers === 'function' ? dns.getServers() : activeDnsConfig.servers,
+        }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  // 11. API: Native UDP/TCP DNS Hostname Resolution
+  if (req.method === 'GET' && pathname === '/api/dns/resolve') {
+    const hostname = (parsedUrl.searchParams.get('hostname') || '').trim();
+    const overrideServer = (parsedUrl.searchParams.get('server') || '').trim();
+
+    if (!hostname) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'Missing hostname parameter' }));
+      return;
+    }
+
+    const startMs = Date.now();
+    let resolver = dns;
+    let usedServer = (activeDnsConfig.servers && activeDnsConfig.servers[0]) || '1.1.1.1';
+
+    if (overrideServer && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(overrideServer) && typeof dns.Resolver === 'function') {
+      try {
+        const customResolver = new dns.Resolver();
+        const srvList = overrideServer === '4.4.4.4' ? ['4.4.4.4', '8.8.4.4'] : [overrideServer];
+        customResolver.setServers(srvList);
+        resolver = customResolver;
+        usedServer = overrideServer;
+      } catch (e) {}
+    }
+
+    resolver.resolve4(hostname, function (err, addresses) {
+      const latencyMs = Math.max(1, Date.now() - startMs);
+      if (err || !addresses || addresses.length === 0) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success: false,
+          hostname: hostname,
+          server: usedServer,
+          latencyMs: latencyMs,
+          error: err ? err.message : 'No A records found',
+        }));
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        hostname: hostname,
+        ips: addresses,
+        server: usedServer,
+        latencyMs: latencyMs,
+        ttl: 300,
+      }));
+    });
+    return;
+  }
+
+  // 12. API: Local Anti-ISP-Block Proxy for M3U Playlists, Xtream API & HLS/TS Video Streams
+  if (req.method === 'GET' && pathname === '/api/dns/proxy') {
+    const targetUrlStr = parsedUrl.searchParams.get('url');
+    const uaParam = parsedUrl.searchParams.get('ua') || 'tivimate';
+    if (!targetUrlStr) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Missing url parameter' }));
+      return;
+    }
+
+    const uaMap = {
+      tivimate: 'TiviMate/4.7.0 (Linux; Android 11; TV)',
+      vlc: 'VLC/3.0.20 LibVLC/3.0.20',
+      smarters: 'IPTVSmartersPro/3.1.5 (iPad; iOS 16.5)',
+      mag254: 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
+      default: req.headers['user-agent'] || 'webOS-IPTV-Player-Pro/1.0',
+    };
+    const spoofedUa = uaMap[uaParam] || uaMap.tivimate;
+    const proxyBaseUrl = 'http://' + (req.headers.host || ('127.0.0.1:' + PORT)) + '/api/dns/proxy?ua=' + encodeURIComponent(uaParam) + '&url=';
+
+    function rewriteHlsManifest(manifestText, baseUrlStr) {
+      const lines = manifestText.split(/\r?\n/);
+      const out = [];
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed) {
+          out.push(line);
+          continue;
+        }
+        if (trimmed.indexOf('#') === 0) {
+          // Rewrite URI="..." inside #EXT-X-KEY or #EXT-X-MAP or #EXT-X-MEDIA
+          if (trimmed.indexOf('URI="') !== -1) {
+            const replacedTag = line.replace(/URI="([^"]+)"/g, function (_m, uriVal) {
+              try {
+                const absUri = new URL(uriVal, baseUrlStr).toString();
+                return 'URI="' + proxyBaseUrl + encodeURIComponent(absUri) + '"';
+              } catch (e) {
+                return _m;
+              }
+            });
+            out.push(replacedTag);
+          } else {
+            out.push(line);
+          }
+          continue;
+        }
+        // Check if preceding line is #EXTINF in a master M3U channel list (don't rewrite full channel lists unless it's an HLS media/master manifest)
+        try {
+          const absSegUrl = new URL(trimmed, baseUrlStr).toString();
+          out.push(proxyBaseUrl + encodeURIComponent(absSegUrl));
+        } catch (e) {
+          out.push(line);
+        }
+      }
+      return out.join('\n');
+    }
+
+    function fetchUpstreamWithDns(urlStr, redirectDepth) {
+      if (redirectDepth > 5) {
+        if (!res.headersSent) {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Too many redirects' }));
+        }
+        return;
+      }
+
+      try {
+        const targetUrl = new URL(urlStr);
+        const isHttps = targetUrl.protocol === 'https:';
+        const client = isHttps ? https : http;
+
+        dns.resolve4(targetUrl.hostname, function (dnsErr, addresses) {
+          const resolvedIp = (!dnsErr && addresses && addresses[0]) ? addresses[0] : targetUrl.hostname;
+          const reqHeaders = {
+            'Host': targetUrl.host,
+            'User-Agent': spoofedUa,
+            'Accept': req.headers['accept'] || '*/*',
+            'Connection': 'keep-alive',
+          };
+          if (req.headers['range']) {
+            reqHeaders['Range'] = req.headers['range'];
+          }
+
+          const reqOptions = {
+            protocol: targetUrl.protocol,
+            hostname: resolvedIp,
+            port: targetUrl.port || (isHttps ? 443 : 80),
+            path: targetUrl.pathname + targetUrl.search,
+            method: 'GET',
+            servername: targetUrl.hostname,
+            rejectUnauthorized: false,
+            headers: reqHeaders,
+          };
+
+          const proxyReq = client.request(reqOptions, function (proxyRes) {
+            const status = proxyRes.statusCode || 200;
+            // Follow 301/302/303/307/308 redirects automatically through DNS resolver
+            if ([301, 302, 303, 307, 308].indexOf(status) !== -1 && proxyRes.headers.location) {
+              proxyRes.resume();
+              try {
+                const nextUrl = new URL(proxyRes.headers.location, urlStr).toString();
+                fetchUpstreamWithDns(nextUrl, redirectDepth + 1);
+                return;
+              } catch (e) {}
+            }
+
+            const cType = (proxyRes.headers['content-type'] || '').toLowerCase();
+            const lowerPath = targetUrl.pathname.toLowerCase();
+            const isHlsManifest =
+              lowerPath.indexOf('.m3u8') !== -1 ||
+              cType.indexOf('mpegurl') !== -1 ||
+              cType.indexOf('x-mpegurl') !== -1;
+
+            if (isHlsManifest && status >= 200 && status < 300) {
+              const chunks = [];
+              let totalLen = 0;
+              proxyRes.on('data', function (chunk) {
+                totalLen += chunk.length;
+                if (totalLen <= 5 * 1024 * 1024) {
+                  chunks.push(chunk);
+                }
+              });
+              proxyRes.on('end', function () {
+                const rawText = Buffer.concat(chunks).toString('utf8');
+                // Only rewrite if it's an HLS stream manifest (contains #EXT-X-VERSION, #EXT-X-TARGETDURATION, or #EXT-X-STREAM-INF)
+                const isHlsStream =
+                  rawText.indexOf('#EXT-X-TARGETDURATION') !== -1 ||
+                  rawText.indexOf('#EXT-X-STREAM-INF') !== -1 ||
+                  rawText.indexOf('#EXT-X-MEDIA-SEQUENCE') !== -1;
+                const finalBody = isHlsStream ? rewriteHlsManifest(rawText, urlStr) : rawText;
+                res.writeHead(status, {
+                  'Access-Control-Allow-Origin': '*',
+                  'Content-Type': proxyRes.headers['content-type'] || 'application/vnd.apple.mpegurl',
+                  'Cache-Control': 'no-cache',
+                });
+                res.end(finalBody);
+              });
+              return;
+            }
+
+            const outHeaders = {
+              'Access-Control-Allow-Origin': '*',
+              'Content-Type': proxyRes.headers['content-type'] || 'application/octet-stream',
+            };
+            if (proxyRes.headers['content-length']) {
+              outHeaders['Content-Length'] = proxyRes.headers['content-length'];
+            }
+            if (proxyRes.headers['content-range']) {
+              outHeaders['Content-Range'] = proxyRes.headers['content-range'];
+            }
+            if (proxyRes.headers['accept-ranges']) {
+              outHeaders['Accept-Ranges'] = proxyRes.headers['accept-ranges'];
+            }
+            res.writeHead(status, outHeaders);
+            proxyRes.pipe(res);
+          });
+
+          proxyReq.on('error', function (err) {
+            if (!res.headersSent) {
+              res.writeHead(502, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'DNS proxy request failed: ' + err.message }));
+            }
+          });
+
+          req.on('close', function () {
+            proxyReq.abort();
+          });
+
+          proxyReq.end();
+        });
+      } catch (e) {
+        if (!res.headersSent) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid target URL' }));
+        }
+      }
+    }
+
+    fetchUpstreamWithDns(targetUrlStr, 0);
     return;
   }
 

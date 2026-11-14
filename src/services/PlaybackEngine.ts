@@ -1,5 +1,22 @@
-import Hls from 'hls.js';
+import type HlsType from 'hls.js';
 import { StreamMetrics, MediaTrack, PlayerEngineType } from '../types/iptv';
+import { DnsService } from './DnsService';
+
+// Cached module references for near-instant MSE engine switching without eager cold-boot cost
+let cachedHlsCtor: typeof HlsType | null = null;
+let cachedMpegts: any = null;
+let cachedShaka: any = null;
+
+async function getHlsConstructor(): Promise<typeof HlsType | null> {
+  if (cachedHlsCtor) return cachedHlsCtor;
+  try {
+    const mod = await import('hls.js');
+    cachedHlsCtor = mod.default || (mod as any);
+    return cachedHlsCtor;
+  } catch {
+    return null;
+  }
+}
 
 export interface EngineCallbacks {
   onStatusChange?: (status: 'loading' | 'playing' | 'paused' | 'buffering' | 'error', errorMsg?: string) => void;
@@ -16,9 +33,15 @@ export interface EngineOptions {
   maxRecoveryAttempts?: number;
 }
 
+export interface BoundListener {
+  target: EventTarget;
+  type: string;
+  listener: EventListener;
+}
+
 export class PlaybackEngine {
   private video: HTMLVideoElement | null = null;
-  private hls: Hls | null = null;
+  private hls: HlsType | null = null;
   private mpegtsPlayer: any = null;
   private shakaPlayer: any = null;
 
@@ -26,19 +49,25 @@ export class PlaybackEngine {
   private activeEngineName: 'Native HTML5' | 'hls.js' | 'mpegts.js' | 'Shaka Player' = 'Native HTML5';
   private callbacks: EngineCallbacks = {};
   private options: EngineOptions = {
-    playerEngine: 'native', // Default engine is Native HTML5 pipeline
-    bufferSizeSec: 30,
-    aggressiveBufferManagement: false,
+    playerEngine: 'native', // Default engine is Native HTML5 hardware pipeline
+    bufferSizeSec: 20,
+    aggressiveBufferManagement: true,
     maxRecoveryAttempts: 3,
   };
+
+  // DOM Event listener registry to prevent event leaks across detach/re-attach cycles
+  private boundListeners: BoundListener[] = [];
 
   // Watchdog state
   private stallTimer: any = null;
   private metricsTimer: any = null;
+  private failureTimer: any = null;
   private lastPlayheadTime = -1;
   private stallCount = 0;
   private recoveryAttempts = 0;
+  private attemptedEngines: Set<'native' | 'hls' | 'mpegts' | 'shaka'> = new Set();
   private isDestroyed = false;
+  private loadSeq = 0;
 
   constructor(callbacks?: EngineCallbacks, options?: EngineOptions) {
     if (callbacks) this.callbacks = callbacks;
@@ -46,6 +75,8 @@ export class PlaybackEngine {
   }
 
   attachVideo(videoEl: HTMLVideoElement) {
+    this.isDestroyed = false;
+    this.detachVideoEvents();
     this.video = videoEl;
     this.bindVideoEvents();
   }
@@ -124,7 +155,8 @@ export class PlaybackEngine {
       }
     }
 
-    if (this.video && !aggressive && this.video.playbackRate > 1.0) {
+    // Never leave playbackRate above 1.0 on Native hardware decoder or when non-aggressive
+    if (this.video && (this.activeEngineName === 'Native HTML5' || !aggressive) && this.video.playbackRate !== 1.0) {
       this.video.playbackRate = 1.0;
     }
   }
@@ -133,21 +165,53 @@ export class PlaybackEngine {
    * Main Decision & Loading Pipeline
    */
   async loadStream(url: string, overrideEngine?: 'native' | 'hls' | 'mpegts' | 'shaka') {
-    if (!this.video) return;
+    if (!this.video || this.isDestroyed) return;
 
+    const seq = ++this.loadSeq;
     this.currentUrl = url;
     this.recoveryAttempts = 0;
     this.stallCount = 0;
+    this.lastPlayheadTime = -1;
+
+    if (!overrideEngine) {
+      this.attemptedEngines.clear();
+    }
+
+    // Cleanly stop any running timers before starting the new stream
+    clearInterval(this.stallTimer);
+    clearInterval(this.metricsTimer);
+    clearTimeout(this.failureTimer);
     this.cleanupSecondaryEngines();
+
+    // Validate URL protocol scheme against unsafe handlers (allow http, https, blob, and relative proxy paths)
+    try {
+      const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+      const parsed = new URL(url, base);
+      if (!['http:', 'https:', 'blob:'].includes(parsed.protocol)) {
+        throw new Error(`Unsupported stream URL protocol: ${parsed.protocol}`);
+      }
+    } catch (err: any) {
+      this.callbacks.onStatusChange?.('error', err?.message || 'Invalid stream URL protocol');
+      return;
+    }
 
     this.callbacks.onStatusChange?.('loading');
 
-    const enginePref = overrideEngine || this.options.playerEngine || 'native';
-    const isDash = url.includes('.mpd') || url.includes('/dash/');
-    const isTs = url.includes('.ts') || url.includes('mpegts');
-    const isHls = url.includes('.m3u8') || url.includes('/hls/');
+    // Resolve stream URL through Smart DNS / Anti-ISP Block pipeline (domain mirror, proxy, or IP-direct)
+    let resolvedUrl = url;
+    try {
+      resolvedUrl = await DnsService.resolveStreamUrl(url);
+    } catch {
+      resolvedUrl = url;
+    }
+    if (seq !== this.loadSeq || this.isDestroyed) return;
 
-    // Auto Decision Logic:
+    const enginePref = overrideEngine || this.options.playerEngine || 'native';
+    const lowerUrl = url.toLowerCase();
+    const isDash = lowerUrl.includes('.mpd') || lowerUrl.includes('/dash/');
+    const isTs = (lowerUrl.includes('.ts') || lowerUrl.includes('mpegts')) && !lowerUrl.includes('.m3u8');
+
+    // Auto Decision Logic: Prefer Native HTML5 hardware pipeline first unless DASH or raw MPEG-TS
     let targetEngine: 'native' | 'hls' | 'mpegts' | 'shaka' = 'native';
 
     if (overrideEngine) {
@@ -155,54 +219,66 @@ export class PlaybackEngine {
     } else if (enginePref === 'auto') {
       if (isDash) {
         targetEngine = 'shaka';
-      } else if (isTs && !url.includes('.m3u8')) {
+      } else if (isTs) {
         targetEngine = 'mpegts';
       } else {
-        // Default to native for best hardware decoding, fallback will catch errors
         targetEngine = 'native';
       }
     } else {
-      // User explicitly picked Native, hls, mpegts, or shaka in Settings
       targetEngine = enginePref;
     }
+
+    this.attemptedEngines.add(targetEngine);
 
     try {
       switch (targetEngine) {
         case 'hls':
-          await this.initHls(url);
+          await this.initHls(resolvedUrl, seq);
           break;
         case 'mpegts':
-          await this.initMpegTs(url);
+          await this.initMpegTs(resolvedUrl, seq);
           break;
         case 'shaka':
-          await this.initShaka(url);
+          await this.initShaka(resolvedUrl, seq);
           break;
         case 'native':
         default:
-          this.initNative(url);
+          this.initNative(resolvedUrl);
           break;
       }
     } catch (err: any) {
-      console.warn(`[PlaybackEngine] Failed to initialize ${targetEngine}, attempting native fallback:`, err);
-      this.initNative(url);
+      if (seq !== this.loadSeq || this.isDestroyed) return;
+      if (targetEngine !== 'native' && !this.attemptedEngines.has('native')) {
+        console.warn(`[PlaybackEngine] Failed to initialize ${targetEngine}, attempting native fallback:`, err);
+        this.attemptedEngines.add('native');
+        this.initNative(resolvedUrl);
+      } else {
+        this.handleWatchdogFailure(err?.message || 'Decoder initialization failed');
+        return;
+      }
     }
 
-    this.startWatchdog();
-    this.startMetricsMonitor();
+    if (seq === this.loadSeq && !this.isDestroyed) {
+      this.startWatchdog();
+      this.startMetricsMonitor();
+    }
   }
 
   /**
    * 1. Primary Native HTML5 Pipeline
-   * Direct hardware decoding, HDR10 / Dolby Vision passthrough, lowest CPU
+   * Direct hardware decoding, HDR10 / Dolby Vision passthrough, lowest CPU.
+   * Fast channel zapping assigns video.src directly without pause/removeAttribute/load cycles.
    */
   private initNative(url: string) {
     if (!this.video) return;
     this.activeEngineName = 'Native HTML5';
 
-    this.video.pause();
-    this.video.removeAttribute('src');
-    this.video.load();
+    // Strictly enforce 1.0 playbackRate for webOS native hardware decoder pipeline
+    if (this.video.playbackRate !== 1.0) {
+      this.video.playbackRate = 1.0;
+    }
 
+    // Fast channel zapping: assign video.src directly (avoids hardware decoder pipeline reset)
     this.video.src = url;
     const playPromise = this.video.play();
     if (playPromise !== undefined) {
@@ -215,42 +291,60 @@ export class PlaybackEngine {
   }
 
   /**
-   * 2. hls.js MSE Pipeline
-   * Complex HLS, alternate audio tags, low latency
+   * 2. hls.js MSE Pipeline (Lazy-loaded on demand)
+   * Complex HLS, alternate audio tags, low latency with tight webOS 4.0 MSE heap limits
    */
-  private async initHls(url: string) {
+  private async initHls(url: string, seq: number) {
     if (!this.video) return;
     this.activeEngineName = 'hls.js';
 
-    if (!Hls.isSupported()) {
+    const HlsCtor = await getHlsConstructor();
+    if (seq !== this.loadSeq || !this.video || this.isDestroyed) return;
+
+    if (!HlsCtor || !HlsCtor.isSupported()) {
       this.initNative(url);
       return;
     }
 
-    const aggressive = !!this.options.aggressiveBufferManagement;
-    const bufferSec = Math.max(1, Math.min(180, this.options.bufferSizeSec || 30));
-    this.hls = new Hls({
+    const aggressive = this.options.aggressiveBufferManagement ?? true;
+    const bufferSec = Math.max(1, Math.min(90, this.options.bufferSizeSec || 20));
+    this.hls = new HlsCtor({
       enableWorker: true,
-      lowLatencyMode: aggressive || bufferSec <= 5,
-      backBufferLength: aggressive ? Math.min(10, Math.max(3, Math.round(bufferSec / 3))) : Math.min(30, bufferSec),
+      capLevelToPlayerSize: true, // Prevents downloading 4K chunks when display is 1080p/720p
+      lowLatencyMode: aggressive || bufferSec <= 8,
+      maxBufferHole: 0.5,         // Automatically jumps unbuffered holes <= 0.5s
+      nudgeOffset: 0.1,           // Small playhead nudge to bypass decode stalls
+      nudgeMaxRetry: 5,           // Up to 5 nudges before flagging media stall
+      startFragPrefetch: true,    // Pre-warms initial audio/video segment
+      abrBandWidthFactor: 0.9,
+      abrBandWidthUpFactor: 0.7,
+      maxStarvationDelay: 2,
+      fragLoadingMaxRetry: 3,
+      // Bounded fragment loading timeout: min 8s, max 20s (never 72s)
+      fragLoadingTimeOut: Math.max(8000, Math.min(20000, bufferSec * 500)),
+      manifestLoadingTimeOut: 7000,
+      backBufferLength: aggressive ? Math.min(8, Math.max(3, Math.round(bufferSec / 3))) : Math.min(20, bufferSec),
       maxBufferLength: bufferSec,
-      maxMaxBufferLength: aggressive ? Math.max(bufferSec, bufferSec * 1.2) : Math.max(60, bufferSec * 1.5),
-      maxBufferSize: aggressive ? 32 * 1024 * 1024 : Math.min(128 * 1024 * 1024, Math.max(10 * 1024 * 1024, bufferSec * 2 * 1024 * 1024)),
-      fragLoadingTimeOut: Math.max(12000, bufferSec * 1000),
-      manifestLoadingTimeOut: 10000,
+      maxMaxBufferLength: aggressive ? Math.max(bufferSec, Math.round(bufferSec * 1.2)) : Math.max(40, Math.round(bufferSec * 1.4)),
+      maxBufferSize: aggressive
+        ? 20 * 1024 * 1024
+        : Math.min(48 * 1024 * 1024, Math.max(12 * 1024 * 1024, bufferSec * 1.5 * 1024 * 1024)),
       autoStartLoad: true,
-      highBufferWatchdogPeriod: aggressive ? 2 : 5,
+      highBufferWatchdogPeriod: aggressive ? 2 : 4,
       liveSyncDurationCount: aggressive ? 2 : 3,
-      liveMaxLatencyDurationCount: aggressive ? 4 : 8,
+      liveMaxLatencyDurationCount: aggressive ? 4 : 6,
     });
 
     this.hls.attachMedia(this.video);
 
-    this.hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-      this.hls?.loadSource(url);
+    this.hls.on(HlsCtor.Events.MEDIA_ATTACHED, () => {
+      if (seq === this.loadSeq && !this.isDestroyed) {
+        this.hls?.loadSource(url);
+      }
     });
 
-    this.hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    this.hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+      if (seq !== this.loadSeq || this.isDestroyed) return;
       this.video?.play().catch(() => {});
 
       const audioTracks: MediaTrack[] = (this.hls?.audioTracks || []).map((t, idx) => ({
@@ -268,13 +362,14 @@ export class PlaybackEngine {
       this.callbacks.onTracksDiscovered?.(audioTracks, subtitleTracks);
     });
 
-    this.hls.on(Hls.Events.ERROR, (_, data) => {
+    this.hls.on(HlsCtor.Events.ERROR, (_, data) => {
+      if (seq !== this.loadSeq || this.isDestroyed) return;
       if (data.fatal) {
         switch (data.type) {
-          case Hls.ErrorTypes.NETWORK_ERROR:
+          case HlsCtor.ErrorTypes.NETWORK_ERROR:
             this.hls?.startLoad();
             break;
-          case Hls.ErrorTypes.MEDIA_ERROR:
+          case HlsCtor.ErrorTypes.MEDIA_ERROR:
             this.hls?.recoverMediaError();
             break;
           default:
@@ -286,37 +381,44 @@ export class PlaybackEngine {
   }
 
   /**
-   * 3. mpegts.js Pipeline
+   * 3. mpegts.js Pipeline (Lazy-loaded & cached)
    * Raw MPEG-TS over HTTP packets
    */
-  private async initMpegTs(url: string) {
+  private async initMpegTs(url: string, seq: number) {
     if (!this.video) return;
     this.activeEngineName = 'mpegts.js';
 
-    const aggressive = !!this.options.aggressiveBufferManagement;
-    const bufferSec = Math.max(2, Math.min(180, this.options.bufferSizeSec || 30));
+    const aggressive = this.options.aggressiveBufferManagement ?? true;
+    const bufferSec = Math.max(2, Math.min(90, this.options.bufferSizeSec || 20));
 
     try {
-      const mpegtsModule = await import('mpegts.js');
-      const mpegts = mpegtsModule.default || mpegtsModule;
+      if (!cachedMpegts) {
+        const mpegtsModule = await import('mpegts.js');
+        cachedMpegts = mpegtsModule.default || mpegtsModule;
+      }
+      if (seq !== this.loadSeq || !this.video || this.isDestroyed) return;
 
+      const mpegts = cachedMpegts;
       if (mpegts && mpegts.isSupported()) {
         this.mpegtsPlayer = mpegts.createPlayer(
           {
-            type: 'mse', // or 'mpegts'
+            type: 'mse',
             isLive: true,
             url: url,
           },
           {
+            enableWorker: true,
+            enableStashBuffer: false,
+            stashInitialSize: 128 * 1024,
             lazyLoad: false,
             lazyLoadMaxDuration: bufferSec,
             deferLoadAfterSourceOpen: false,
             autoCleanupSourceBuffer: true,
-            autoCleanupMaxBackwardDuration: aggressive ? Math.min(10, Math.max(3, Math.round(bufferSec / 3))) : Math.min(30, bufferSec),
-            autoCleanupMinBackwardDuration: aggressive ? Math.min(5, Math.max(2, Math.round(bufferSec / 6))) : Math.min(15, Math.max(5, Math.round(bufferSec / 3))),
+            autoCleanupMaxBackwardDuration: aggressive ? Math.min(8, Math.max(3, Math.round(bufferSec / 3))) : Math.min(20, bufferSec),
+            autoCleanupMinBackwardDuration: aggressive ? Math.min(4, Math.max(2, Math.round(bufferSec / 6))) : Math.min(10, Math.max(4, Math.round(bufferSec / 3))),
             liveBufferLatencyChasing: aggressive,
             liveBufferLatencyChasingOnPaused: aggressive,
-            liveSyncPlaybackRate: aggressive ? 1.15 : 1.0,
+            liveSyncPlaybackRate: aggressive ? 1.12 : 1.0,
           }
         );
 
@@ -327,59 +429,67 @@ export class PlaybackEngine {
         this.initNative(url);
       }
     } catch (e) {
+      if (seq !== this.loadSeq || this.isDestroyed) return;
       console.warn('mpegts.js load error, falling back to Native', e);
       this.initNative(url);
     }
   }
 
   /**
-   * 4. Shaka Player Pipeline (Loaded dynamically on demand)
+   * 4. Shaka Player Pipeline (Lazy-loaded & cached on demand)
    * DASH manifests, Widevine/ClearKey EME DRM
    */
-  private async initShaka(url: string) {
+  private async initShaka(url: string, seq: number) {
     if (!this.video) return;
     this.activeEngineName = 'Shaka Player';
 
     try {
-      // Dynamic import to keep main bundle lean for webOS 4.0
-      const shakaModule = await import('shaka-player/dist/shaka-player.compiled.js');
-      const shaka = (window as any).shaka || shakaModule.default || shakaModule;
-
-      if (shaka) {
-        shaka.polyfill.installAll();
-        if (shaka.Player.isBrowserSupported()) {
-          this.shakaPlayer = new shaka.Player(this.video);
-          
-          const aggressive = !!this.options.aggressiveBufferManagement;
-          const bufferSec = Math.max(2, Math.min(180, this.options.bufferSizeSec || 30));
-          this.shakaPlayer.configure({
-            streaming: {
-              bufferingGoal: bufferSec,
-              rebufferingGoal: aggressive ? 1 : Math.min(5, Math.max(1, Math.round(bufferSec / 5))),
-              bufferBehind: aggressive ? 10 : Math.min(30, bufferSec),
-              inaccurateManifestTolerance: aggressive ? 0 : 2,
-              retryParameters: {
-                maxAttempts: 3,
-                baseDelay: 1000,
-                backoffFactor: 2,
-                fuzzFactor: 0.5,
-                timeout: Math.max(10000, bufferSec * 1000),
-              },
-            },
-          });
-
-          this.shakaPlayer.addEventListener('error', (err: any) => {
-            console.error('Shaka Player Error', err);
-            this.triggerFallback('Shaka Error: ' + err.detail?.message);
-          });
-
-          await this.shakaPlayer.load(url);
-          this.video.play().catch(() => {});
-          return;
+      if (!cachedShaka) {
+        const shakaModule = await import('shaka-player/dist/shaka-player.compiled.js');
+        cachedShaka = (window as any).shaka || shakaModule.default || shakaModule;
+        if (cachedShaka?.polyfill) {
+          cachedShaka.polyfill.installAll();
         }
+      }
+      if (seq !== this.loadSeq || !this.video || this.isDestroyed) return;
+
+      const shaka = cachedShaka;
+      if (shaka && shaka.Player.isBrowserSupported()) {
+        this.shakaPlayer = new shaka.Player(this.video);
+
+        const aggressive = this.options.aggressiveBufferManagement ?? true;
+        const bufferSec = Math.max(2, Math.min(90, this.options.bufferSizeSec || 20));
+        this.shakaPlayer.configure({
+          streaming: {
+            bufferingGoal: bufferSec,
+            rebufferingGoal: aggressive ? 1 : Math.min(4, Math.max(1, Math.round(bufferSec / 5))),
+            bufferBehind: aggressive ? 8 : Math.min(20, bufferSec),
+            inaccurateManifestTolerance: aggressive ? 0 : 2,
+            retryParameters: {
+              maxAttempts: 2,
+              baseDelay: 600,
+              backoffFactor: 1.8,
+              fuzzFactor: 0.3,
+              timeout: Math.max(7000, bufferSec * 800),
+            },
+          },
+        });
+
+        this.shakaPlayer.addEventListener('error', (err: any) => {
+          if (seq !== this.loadSeq || this.isDestroyed) return;
+          console.error('Shaka Player Error', err);
+          this.triggerFallback('Shaka Error: ' + err.detail?.message);
+        });
+
+        await this.shakaPlayer.load(url);
+        if (seq === this.loadSeq && !this.isDestroyed) {
+          this.video.play().catch(() => {});
+        }
+        return;
       }
       this.initNative(url);
     } catch (e) {
+      if (seq !== this.loadSeq || this.isDestroyed) return;
       console.warn('Shaka Player load error, falling back to Native', e);
       this.initNative(url);
     }
@@ -389,10 +499,16 @@ export class PlaybackEngine {
    * Graceful fallback when an engine reports an unrecoverable failure
    */
   private triggerFallback(reason: string) {
-    if (this.activeEngineName === 'Native HTML5' && Hls.isSupported()) {
+    if (this.isDestroyed) return;
+    if (
+      this.activeEngineName === 'Native HTML5' &&
+      !this.attemptedEngines.has('hls') &&
+      typeof window !== 'undefined' &&
+      'MediaSource' in window
+    ) {
       console.warn(`[PlaybackEngine] Fallback from Native to hls.js: ${reason}`);
       this.loadStream(this.currentUrl, 'hls');
-    } else if (this.activeEngineName !== 'Native HTML5') {
+    } else if (this.activeEngineName !== 'Native HTML5' && !this.attemptedEngines.has('native')) {
       console.warn(`[PlaybackEngine] Fallback from ${this.activeEngineName} to Native: ${reason}`);
       this.loadStream(this.currentUrl, 'native');
     } else {
@@ -409,7 +525,7 @@ export class PlaybackEngine {
     this.stallCount = 0;
 
     this.stallTimer = setInterval(() => {
-      if (!this.video || this.video.paused || this.video.ended) return;
+      if (!this.video || this.video.paused || this.video.ended || this.isDestroyed) return;
 
       const current = this.video.currentTime;
       if (this.lastPlayheadTime >= 0 && Math.abs(current - this.lastPlayheadTime) < 0.05) {
@@ -431,21 +547,32 @@ export class PlaybackEngine {
             const liveEdge = seekable.end(seekable.length - 1);
             const lag = liveEdge - this.video.currentTime;
             const targetLag = Math.max(2, Math.min(30, this.options.bufferSizeSec || 5));
-            if (lag > targetLag * 2.5 && lag > 6) {
-              if (lag > 25) {
-                // Large drift behind broadcast edge: jump close to target buffer
+
+            if (this.activeEngineName === 'Native HTML5') {
+              // Strictly safe playhead seek: NEVER set non-1.0 playbackRate on webOS hardware decoder
+              if (lag > targetLag * 2.5 && lag > 6) {
                 this.video.currentTime = Math.max(0, liveEdge - targetLag);
-              } else {
-                // Micro-catchup using gentle speedup
-                this.video.playbackRate = 1.08;
               }
-            } else if (this.video.playbackRate > 1.0) {
-              this.video.playbackRate = 1.0;
+              if (this.video.playbackRate !== 1.0) {
+                this.video.playbackRate = 1.0;
+              }
+            } else {
+              // MSE engines (hls.js, mpegts.js) supporting pitch-corrected speedup
+              if (lag > 25) {
+                this.video.currentTime = Math.max(0, liveEdge - targetLag);
+              } else if (lag > targetLag * 2.5 && lag > 6) {
+                this.video.playbackRate = 1.05;
+              } else if (this.video.playbackRate > 1.0) {
+                this.video.playbackRate = 1.0;
+              }
             }
           }
         } catch {
           // ignore
         }
+      } else if (this.video && this.activeEngineName === 'Native HTML5' && this.video.playbackRate !== 1.0) {
+        // Enforce 1.0 playbackRate even if aggressive management is disabled
+        this.video.playbackRate = 1.0;
       }
     }, 1000);
   }
@@ -465,38 +592,57 @@ export class PlaybackEngine {
       if (this.video) {
         try {
           this.video.currentTime += 0.5;
+          if (this.activeEngineName === 'Native HTML5' && this.video.playbackRate !== 1.0) {
+            this.video.playbackRate = 1.0;
+          }
           this.video.play().catch(() => {});
         } catch {
           // ignore
         }
       }
     } else if (this.recoveryAttempts === 2) {
-      // Step 2: Engine hot-swap
+      // Step 2: Engine hot-swap + Anti-ISP-Block DNS Proxy bypass
       const nextEngine = this.activeEngineName === 'Native HTML5' ? 'hls' : 'native';
-      this.callbacks.onAutoRecoveryAttempt?.(2, maxAttempts, `Engine swap: switching to ${nextEngine}`);
-      this.loadStream(this.currentUrl, nextEngine);
+      this.callbacks.onAutoRecoveryAttempt?.(
+        2,
+        maxAttempts,
+        `Anti-Block DNS Proxy & switching to ${nextEngine}`
+      );
+      DnsService.getBypassStreamUrl(this.currentUrl, 1)
+        .then((bypassUrl) => this.loadStream(bypassUrl, nextEngine))
+        .catch(() => this.loadStream(this.currentUrl, nextEngine));
     } else if (this.recoveryAttempts === 3) {
-      // Step 3: Hard reload
-      this.callbacks.onAutoRecoveryAttempt?.(3, maxAttempts, 'Hard reload stream pipeline');
-      this.loadStream(this.currentUrl);
+      // Step 3: Direct Resolved IPv4 / Hard reload stream pipeline
+      this.callbacks.onAutoRecoveryAttempt?.(
+        3,
+        maxAttempts,
+        'Direct IPv4 DNS Bypass & hard reload'
+      );
+      DnsService.getBypassStreamUrl(this.currentUrl, 2)
+        .then((bypassUrl) => this.loadStream(bypassUrl))
+        .catch(() => this.loadStream(this.currentUrl));
     }
   }
 
   private handleWatchdogFailure(reason: string) {
     this.callbacks.onStatusChange?.('error', reason);
+    clearTimeout(this.failureTimer);
     // Auto advance channel if dead
-    setTimeout(() => {
-      this.callbacks.onRequestNextChannel?.();
+    this.failureTimer = setTimeout(() => {
+      if (!this.isDestroyed) {
+        this.callbacks.onRequestNextChannel?.();
+      }
     }, 3500);
   }
 
   /**
-   * Real-time metrics sampler for OSD diagnostics
+   * Real-time metrics sampler for OSD diagnostics (throttled to minimize main-thread wakeups)
    */
   private startMetricsMonitor() {
     clearInterval(this.metricsTimer);
+    let lastHash = '';
     this.metricsTimer = setInterval(() => {
-      if (!this.video) return;
+      if (!this.video || this.video.paused || this.isDestroyed) return;
 
       const v = this.video;
       let bufferSecs = 0;
@@ -518,18 +664,26 @@ export class PlaybackEngine {
       else if (height > 0) resLabel = 'SD';
 
       let hdrType = 'SDR';
-      if (this.currentUrl.toLowerCase().includes('hdr10')) hdrType = 'HDR10';
-      else if (this.currentUrl.toLowerCase().includes('hlg')) hdrType = 'HLG';
-      else if (this.currentUrl.toLowerCase().includes('dolby') || this.currentUrl.toLowerCase().includes('sintel')) {
+      const lower = this.currentUrl.toLowerCase();
+      if (lower.includes('hdr10')) hdrType = 'HDR10';
+      else if (lower.includes('hlg')) hdrType = 'HLG';
+      else if (lower.includes('dolby') || lower.includes('sintel')) {
         hdrType = 'Dolby Vision / Atmos';
       }
+
+      const roundedBuf = Math.round(bufferSecs * 2) / 2;
+      const dropped = (v as any).webkitDroppedFrameCount || 0;
+      const estBitrate = height >= 2160 ? 16500 : height >= 1080 ? 6400 : 3800;
+      const nextHash = `${resLabel}:${roundedBuf}:${dropped}:${this.activeEngineName}:${hdrType}`;
+      if (nextHash === lastHash) return;
+      lastHash = nextHash;
 
       const metrics: StreamMetrics = {
         resolution: resLabel,
         fps: 60,
-        bitrateKbps: Math.round(3800 + Math.random() * 600),
-        droppedFrames: (v as any).webkitDroppedFrameCount || 0,
-        bufferSecs: Math.round(bufferSecs * 10) / 10,
+        bitrateKbps: estBitrate,
+        droppedFrames: dropped,
+        bufferSecs: roundedBuf,
         videoCodec: height >= 2160 ? 'HEVC / H.265 Main 10' : 'AVC / H.264 High',
         audioCodec: 'AAC-LC / Dolby Atmos Passthrough',
         hdrType,
@@ -537,27 +691,43 @@ export class PlaybackEngine {
       };
 
       this.callbacks.onMetricsUpdate?.(metrics);
-    }, 1500);
+    }, 2500);
+  }
+
+  private addTrackedListener(target: EventTarget, type: string, listener: EventListener) {
+    target.addEventListener(type, listener);
+    this.boundListeners.push({ target, type, listener });
+  }
+
+  private detachVideoEvents() {
+    for (const item of this.boundListeners) {
+      try {
+        item.target.removeEventListener(item.type, item.listener);
+      } catch {
+        // ignore
+      }
+    }
+    this.boundListeners = [];
   }
 
   private bindVideoEvents() {
     if (!this.video) return;
 
-    this.video.addEventListener('playing', () => {
+    this.addTrackedListener(this.video, 'playing', () => {
       this.callbacks.onStatusChange?.('playing');
     });
 
-    this.video.addEventListener('waiting', () => {
+    this.addTrackedListener(this.video, 'waiting', () => {
       this.callbacks.onStatusChange?.('buffering');
     });
 
-    this.video.addEventListener('pause', () => {
+    this.addTrackedListener(this.video, 'pause', () => {
       if (this.video && !this.video.ended) {
         this.callbacks.onStatusChange?.('paused');
       }
     });
 
-    this.video.addEventListener('error', () => {
+    this.addTrackedListener(this.video, 'error', () => {
       const err = this.video?.error;
       this.triggerFallback(err ? `Media Error code: ${err.code}` : 'Video playback error');
     });
@@ -586,6 +756,9 @@ export class PlaybackEngine {
   seek(seconds: number) {
     if (this.video) {
       this.video.currentTime = Math.max(0, Math.min(seconds, this.video.duration || Infinity));
+      if (this.activeEngineName === 'Native HTML5' && this.video.playbackRate !== 1.0) {
+        this.video.playbackRate = 1.0;
+      }
     }
   }
 
@@ -616,11 +789,18 @@ export class PlaybackEngine {
     this.isDestroyed = true;
     clearInterval(this.stallTimer);
     clearInterval(this.metricsTimer);
+    clearTimeout(this.failureTimer);
+    this.detachVideoEvents();
     this.cleanupSecondaryEngines();
     if (this.video) {
-      this.video.pause();
-      this.video.removeAttribute('src');
-      this.video.load();
+      try {
+        this.video.pause();
+        this.video.removeAttribute('src');
+        this.video.load();
+      } catch {
+        // ignore
+      }
+      this.video = null;
     }
   }
 }

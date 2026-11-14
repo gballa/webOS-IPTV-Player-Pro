@@ -152,17 +152,17 @@ chmod +x build.sh
 ### What happens under the hood during the build:
 1. **Type Verification**: `npm run lint` (`tsc --noEmit`) validates all TypeScript components, services, and types.
 2. **Production Bundle**: `npm run build` compiles and minifies the React 19 app with Vite, generating legacy-compatible ES modules for Chromium 53+.
-3. **Asset Generation**: `node generate-icons.mjs` creates the required webOS TV icons (`icon.png` 80x80, `largeIcon.png` 130x130, splash screens).
+3. **Asset Generation**: `node generate-icons.mjs` verifies and syncs the required webOS TV icons (`assets/icon.png` 80x80, `assets/largeIcon.png` 130x130, `assets/icon-512.png` 512x512).
 4. **IPK Packaging**: `node package-ipk.mjs` generates the self-contained installation file:
    ```
-   com.theiptvplayer.pro_1.0.0_all.ipk
+   com.theiptvplayerpro.app_1.0.0_all.ipk
    ```
 
 ---
 
 ## 📦 How to Install the Bundle (.ipk) on Your LG TV
 
-You have multiple methods to install the compiled `com.theiptvplayer.pro_1.0.0_all.ipk` package onto your LG webOS Smart TV, ranging from beginner-friendly graphical apps to advanced developer CLI and Homebrew options. Choose the method that best matches your setup:
+You have multiple methods to install the compiled `com.theiptvplayerpro.app_1.0.0_all.ipk` package onto your LG webOS Smart TV, ranging from beginner-friendly graphical apps to advanced developer CLI and Homebrew options. Choose the method that best matches your setup:
 
 | Method | Best For | Root Required? | Difficulty |
 |:---|:---|:---:|:---:|
@@ -197,10 +197,10 @@ You have multiple methods to install the compiled `com.theiptvplayer.pro_1.0.0_a
 5. Enter the **Passphrase** shown on your TV screen, then click **Connect / Save**.
 
 #### Step 3: Install the App
-1. Build or download `com.theiptvplayer.pro_1.0.0_all.ipk`.
+1. Build or download `com.theiptvplayerpro.app_1.0.0_all.ipk`.
 2. In webOS Dev Manager, navigate to the **Apps** tab.
 3. Click **Install...** (or drag and drop the `.ipk` file into the window).
-4. Select `com.theiptvplayer.pro_1.0.0_all.ipk` and confirm.
+4. Select `com.theiptvplayerpro.app_1.0.0_all.ipk` and confirm.
 5. In 5–10 seconds, the app will appear in your TV's webOS launcher ribbon!
 
 ---
@@ -223,13 +223,13 @@ ares-novacom --device tv --getkey
 #### Step 2: Install and Launch
 ```bash
 # Install the compiled package to your TV
-ares-install -d tv com.theiptvplayer.pro_1.0.0_all.ipk
+ares-install -d tv com.theiptvplayerpro.app_1.0.0_all.ipk
 
 # Immediately cold-launch the player on the TV screen
-ares-launch -d tv com.theiptvplayer.pro
+ares-launch -d tv com.theiptvplayerpro.app
 
 # Optional: Inspect live runtime logs and console output
-ares-launch -d tv -i com.theiptvplayer.pro
+ares-launch -d tv -i com.theiptvplayerpro.app
 ```
 
 You can also automate build and deployment in one step using the included script:
@@ -247,22 +247,22 @@ If your TV is rooted (e.g. via [RootMy.TV](https://rootmy.tv/) or [dejavulnerabl
 1. Open the **Homebrew Channel** on your LG TV.
 2. In the Homebrew Channel Settings, ensure **Local HTTP Server** is enabled.
 3. Open a browser on your PC or smartphone and go to your TV's IP address: `http://<TV_IP_ADDRESS>:1234/`.
-4. Upload `com.theiptvplayer.pro_1.0.0_all.ipk` via the web interface.
+4. Upload `com.theiptvplayerpro.app_1.0.0_all.ipk` via the web interface.
 5. Tap **Install** — the app installs immediately with root privileges (no 50-hour session timeout).
 
 #### Option B: Self-Hosted Custom Repo
-1. Place `com.theiptvplayer.pro_1.0.0_all.ipk` and a small `repo.json` manifest on your home NAS or local HTTP server:
+1. Place `com.theiptvplayerpro.app_1.0.0_all.ipk` and a small `repo.json` manifest on your home NAS or local HTTP server:
    ```json
    {
      "packages": [
        {
-         "id": "com.theiptvplayer.pro",
+         "id": "com.theiptvplayerpro.app",
          "version": "1.0.0",
          "name": "The IPTV Player PRO",
          "type": "native",
          "description": "High-performance hardware-accelerated IPTV & VOD Player for LG webOS",
          "icon": "https://your-server/icon.png",
-         "sourceUrl": "https://your-server/com.theiptvplayer.pro_1.0.0_all.ipk"
+         "sourceUrl": "https://your-server/com.theiptvplayerpro.app_1.0.0_all.ipk"
        }
      ]
    }
@@ -278,9 +278,9 @@ If you have SSH access to your TV (via developer mode on port 9922 or root SSH o
 
 1. **Transfer the package via SCP:**
    ```bash
-   scp -P 9922 com.theiptvplayer.pro_1.0.0_all.ipk prisoner@192.168.1.50:/tmp/
+   scp -P 9922 com.theiptvplayerpro.app_1.0.0_all.ipk prisoner@192.168.1.50:/tmp/
    # Or for rooted TV (port 22):
-   # scp com.theiptvplayer.pro_1.0.0_all.ipk root@192.168.1.50:/tmp/
+   # scp com.theiptvplayerpro.app_1.0.0_all.ipk root@192.168.1.50:/tmp/
    ```
 
 2. **SSH into the TV and trigger the Luna Bus Installer:**
@@ -289,13 +289,13 @@ If you have SSH access to your TV (via developer mode on port 9922 or root SSH o
 
    # Install the package using the native webOS application manager bus
    luna-send-pub -i -u palm://com.webos.appInstallService/install \
-     '{"id":"com.theiptvplayer.pro","ipkUrl":"/tmp/com.theiptvplayer.pro_1.0.0_all.ipk","subscribe":true}'
+     '{"id":"com.theiptvplayerpro.app","ipkUrl":"/tmp/com.theiptvplayerpro.app_1.0.0_all.ipk","subscribe":true}'
    ```
 
 3. **Launch the application:**
    ```bash
    luna-send-pub -n -u palm://com.webos.applicationManager/launch \
-     '{"id":"com.theiptvplayer.pro"}'
+     '{"id":"com.theiptvplayerpro.app"}'
    ```
 
 ---
@@ -306,7 +306,7 @@ For rapid visual testing without setting up SSH or wireless pairing tools:
 
 1. Format a USB flash drive as **FAT32** or **NTFS**.
 2. Create a folder named `developer` in the root of the USB drive.
-3. Inside, create a subfolder named `apps` and unpack the production `dist/` build files into `developer/apps/usr/palm/applications/com.theiptvplayer.pro/`.
+3. Inside, create a subfolder named `apps` and unpack the production `dist/` build files into `developer/apps/usr/palm/applications/com.theiptvplayerpro.app/`.
 4. Insert the USB drive into your LG TV's USB port.
 5. On supported webOS developer builds or TVs running webOS Developer Mode, the USB application will appear in the home ribbon under the USB device icon.
 
@@ -332,9 +332,15 @@ webos-iptv-player-pro/
 ├── bundled-service/            # webOS background Node.js service (LAN upload portal)
 │   ├── package.json
 │   └── service.js
+├── assets/                     # LG webOS Store & Launcher PNG icon assets
+│   ├── icon.png                # 80x80 px small icon (5px padding)
+│   ├── largeIcon.png           # 130x130 px large icon (5px padding)
+│   └── icon-512.png            # 512x512 px promo & store icon (5px padding)
 ├── public/                     # Static icons, manifests, and sample assets
-│   ├── icon.png
-│   ├── largeIcon.png
+│   ├── assets/
+│   │   ├── icon.png
+│   │   ├── largeIcon.png
+│   │   └── icon-512.png
 │   └── logo.svg
 ├── src/
 │   ├── components/

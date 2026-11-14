@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Moon, Clock, X, Plus, AlertCircle, Play } from 'lucide-react';
+import { Moon, X, Plus, AlertCircle } from 'lucide-react';
+import { useTranslation } from '../../i18n';
 
 interface SleepTimerOverlayProps {
   remainingSeconds: number | null; // null if sleep timer disabled
@@ -12,6 +13,7 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
   onSetTimerMinutes,
   onCancelTimer,
 }) => {
+  const { t, formatNumber } = useTranslation();
   const [isOpenMenu, setIsOpenMenu] = useState(false);
 
   if (remainingSeconds === null || remainingSeconds <= 0) {
@@ -37,16 +39,18 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
       <div className="fixed top-6 right-6 z-40 pointer-events-auto">
         <button
           onClick={() => setIsOpenMenu(true)}
-          className={`tv-focusable flex items-center space-x-2 px-3 py-1.5 rounded-full border shadow-xl backdrop-blur-md transition-all cursor-pointer ${
+          className={`tv-focusable flex items-center space-x-2 px-3 py-1.5 rounded-full border shadow-xl transition-all cursor-pointer ${
             isWarning
-              ? 'bg-amber-500/30 border-amber-400 text-amber-200 animate-pulse ring-2 ring-amber-400'
-              : 'bg-black/75 border-white/20 text-white hover:border-[var(--tv-accent)] hover:bg-black/90'
+              ? 'bg-amber-950/90 border-amber-400 text-amber-200 animate-pulse ring-2 ring-amber-400'
+              : 'bg-[#0b0d14]/95 border-white/20 text-white hover:border-[var(--tv-accent)] hover:bg-black/95'
           }`}
-          title="Sleep Timer Active (Click to adjust)"
+          title={t('player.sleepHudTitle')}
         >
-          <Moon className={`w-3.5 h-3.5 ${isWarning ? 'text-amber-300' : 'text-[var(--tv-accent)]'}`} />
-          <span className="text-[0.625rem] uppercase font-bold text-zinc-400 tracking-wider">Sleep</span>
-          <span className="font-mono text-xs font-black text-white">{formatRemaining(remainingSeconds)}</span>
+          <Moon className={`w-3.5 h-3.5 shrink-0 ${isWarning ? 'text-amber-300' : 'text-[var(--tv-accent)]'}`} />
+          <span className="text-[0.625rem] uppercase font-bold text-zinc-400 tracking-wider shrink-0">
+            {t('player.sleepLabel')}
+          </span>
+          <span className="font-mono text-xs font-black text-white shrink-0">{formatRemaining(remainingSeconds)}</span>
         </button>
       </div>
 
@@ -55,27 +59,29 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
         <div
           role="alert"
           aria-live="polite"
-          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 pointer-events-auto animate-fadeIn select-none"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 pointer-events-auto animate-fadeIn select-none max-w-[90vw]"
         >
-          <div className="px-6 py-3 rounded-2xl bg-black/95 border-2 border-amber-400 shadow-2xl backdrop-blur-xl flex items-center space-x-3.5 text-white">
+          <div className="px-6 py-3 rounded-2xl bg-black/95 border-2 border-amber-400 shadow-2xl flex items-center space-x-3.5 text-white">
             <AlertCircle className="w-5 h-5 text-amber-400 animate-bounce shrink-0" />
-            <div>
-              <div className="text-xs font-extrabold text-amber-300">
-                Sleep Timer Expiring in {remainingSeconds}s
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-extrabold text-amber-300 truncate">
+                {t('player.sleepExpiring', { sec: formatNumber(remainingSeconds) })}
               </div>
-              <div className="text-[0.6875rem] text-zinc-300">Player will turn off automatically.</div>
+              <div className="text-[0.6875rem] text-zinc-300 truncate">
+                {t('player.sleepExpiringDesc')}
+              </div>
             </div>
             <button
               onClick={() => onSetTimerMinutes(30)}
-              className="tv-focusable px-3 py-1.5 rounded-xl bg-amber-400 text-black text-xs font-black hover:bg-amber-300 transition-colors"
+              className="tv-focusable px-3 py-1.5 rounded-xl bg-amber-400 text-black text-xs font-black hover:bg-amber-300 transition-colors shrink-0"
             >
-              +30m Stay Awake
+              {t('player.stayAwake30')}
             </button>
             <button
               onClick={onCancelTimer}
-              className="tv-focusable px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-zinc-300"
+              className="tv-focusable px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-zinc-300 shrink-0"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
           </div>
         </div>
@@ -84,7 +90,7 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
       {/* Sleep Timer Settings Modal / Popover */}
       {isOpenMenu && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md select-none p-4 animate-fadeIn"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 select-none p-4 animate-fadeIn"
           onClick={() => setIsOpenMenu(false)}
         >
           <div
@@ -92,26 +98,28 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-2 border-b border-white/10">
-              <div className="flex items-center space-x-2.5">
-                <div className="w-8 h-8 rounded-xl bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] flex items-center justify-center text-[var(--tv-accent)]">
+              <div className="flex items-center space-x-2.5 min-w-0 flex-1 mr-2">
+                <div className="w-8 h-8 rounded-xl bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] flex items-center justify-center text-[var(--tv-accent)] shrink-0">
                   <Moon className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="text-sm font-black text-white">Sleep Timer</h3>
-                  <p className="text-[0.6875rem] text-zinc-400">Scheduled playback shutoff</p>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-black text-white truncate">{t('player.sleepModalTitle')}</h3>
+                  <p className="text-[0.6875rem] text-zinc-400 truncate">{t('player.sleepModalSubtitle')}</p>
                 </div>
               </div>
               <button
                 onClick={() => setIsOpenMenu(false)}
-                className="tv-focusable p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-400 hover:text-white"
+                className="tv-focusable p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-400 hover:text-white shrink-0"
+                title={t('common.close')}
+                aria-label={t('common.close')}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="text-center py-2 bg-black/40 rounded-2xl border border-white/5">
-              <div className="text-[0.6875rem] uppercase tracking-wider text-zinc-400 font-bold mb-0.5">
-                Time Remaining
+              <div className="text-[0.6875rem] uppercase tracking-wider text-zinc-400 font-bold mb-0.5 truncate px-2">
+                {t('player.timeRemaining')}
               </div>
               <div className="text-3xl font-black font-mono text-[var(--tv-accent)]">
                 {formatRemaining(remainingSeconds)}
@@ -120,8 +128,8 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
 
             {/* Presets Grid */}
             <div className="space-y-1.5">
-              <div className="text-[0.6875rem] font-bold text-zinc-400 uppercase tracking-wider">
-                Select Duration
+              <div className="text-[0.6875rem] font-bold text-zinc-400 uppercase tracking-wider truncate">
+                {t('player.selectDuration')}
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {[15, 30, 45, 60, 90, 120].map((mins) => (
@@ -146,19 +154,19 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
                   const currentMins = Math.round(remainingSeconds / 60);
                   onSetTimerMinutes(currentMins + 15);
                 }}
-                className="tv-focusable flex-1 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center justify-center space-x-1"
+                className="tv-focusable flex-1 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center justify-center space-x-1 min-w-0"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add 15m</span>
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('player.add15m')}</span>
               </button>
               <button
                 onClick={() => {
                   onCancelTimer();
                   setIsOpenMenu(false);
                 }}
-                className="tv-focusable flex-1 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 text-xs font-bold"
+                className="tv-focusable flex-1 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 text-xs font-bold min-w-0 truncate"
               >
-                Cancel Timer
+                <span className="truncate">{t('player.cancelTimer')}</span>
               </button>
             </div>
           </div>

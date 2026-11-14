@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useMemo } from 'react';
+import React, { useRef, useState, useEffect, useMemo, useCallback } from 'react';
 
 interface VirtualGridProps<T> {
   items: T[];
@@ -19,13 +19,16 @@ export function VirtualGrid<T>({
   viewportHeight: propViewportHeight,
   renderItem,
   focusedIndex = -1,
-  overscanRows = 2,
+  overscanRows = 1,
   className = '',
   getItemKey,
 }: VirtualGridProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const scrollTopRef = useRef(0);
   const [containerHeight, setContainerHeight] = useState<number>(() => propViewportHeight || 600);
+  const rafRef = useRef<number | null>(null);
+  const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const updateSize = () => {
@@ -41,32 +44,86 @@ export function VirtualGrid<T>({
     return () => window.removeEventListener('resize', updateSize);
   }, []);
 
-  const activeViewportHeight = containerHeight || propViewportHeight || 600;
-  const totalRows = Math.ceil(items.length / columns);
-  const totalHeight = totalRows * rowHeight;
+  useEffect(() => {
+    const scroller = containerRef.current;
+    if (!scroller) return;
 
-  // Auto-scroll when focused item changes
+    const handleScrollEndEvent = () => {
+      setScrollTop(scroller.scrollTop);
+    };
+
+    scroller.addEventListener('scrollend', handleScrollEndEvent);
+
+    let fallbackScrollListener: (() => void) | null = null;
+    if (!('onscrollend' in window)) {
+      fallbackScrollListener = () => {
+        if (scrollEndTimerRef.current) {
+          clearTimeout(scrollEndTimerRef.current);
+        }
+        scrollEndTimerRef.current = setTimeout(() => {
+          scroller.dispatchEvent(new CustomEvent('scrollend'));
+        }, 100);
+      };
+      scroller.addEventListener('scroll', fallbackScrollListener, { passive: true });
+    }
+
+    return () => {
+      scroller.removeEventListener('scrollend', handleScrollEndEvent);
+      if (fallbackScrollListener) {
+        scroller.removeEventListener('scroll', fallbackScrollListener);
+      }
+      if (scrollEndTimerRef.current) {
+        clearTimeout(scrollEndTimerRef.current);
+      }
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, []);
+
+  const activeViewportHeight = containerHeight || propViewportHeight || 600;
+  const safeRowHeight = Math.max(1, rowHeight);
+  const totalRows = Math.ceil(items.length / columns);
+  const totalHeight = totalRows * safeRowHeight;
+
+  // Auto-scroll when focused item changes (skips redundant rAF state write from programmatic scroll)
   useEffect(() => {
     if (focusedIndex >= 0 && containerRef.current) {
       const rowIndex = Math.floor(focusedIndex / columns);
-      const targetTop = rowIndex * rowHeight;
+      const targetTop = rowIndex * safeRowHeight;
       const currentScroll = containerRef.current.scrollTop;
       const viewBottom = currentScroll + activeViewportHeight;
 
       if (targetTop < currentScroll) {
+        scrollTopRef.current = targetTop;
         containerRef.current.scrollTop = targetTop;
-      } else if (targetTop + rowHeight > viewBottom) {
-        containerRef.current.scrollTop = targetTop + rowHeight - activeViewportHeight;
+        setScrollTop(targetTop);
+      } else if (targetTop + safeRowHeight > viewBottom) {
+        const nextScroll = targetTop + safeRowHeight - activeViewportHeight;
+        scrollTopRef.current = nextScroll;
+        containerRef.current.scrollTop = nextScroll;
+        setScrollTop(nextScroll);
       }
     }
-  }, [focusedIndex, columns, rowHeight, activeViewportHeight]);
+  }, [focusedIndex, columns, safeRowHeight, activeViewportHeight]);
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop);
-  };
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const st = e.currentTarget.scrollTop;
+    if (Math.abs(st - scrollTopRef.current) < 1) {
+      return;
+    }
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+    }
+    rafRef.current = requestAnimationFrame(() => {
+      scrollTopRef.current = st;
+      setScrollTop(st);
+      rafRef.current = null;
+    });
+  }, []);
 
-  const startRow = Math.max(0, Math.floor(scrollTop / rowHeight) - overscanRows);
-  const endRow = Math.min(totalRows - 1, Math.ceil((scrollTop + activeViewportHeight) / rowHeight) + overscanRows);
+  const startRow = Math.max(0, Math.floor(scrollTop / safeRowHeight) - overscanRows);
+  const endRow = Math.min(totalRows - 1, Math.ceil((scrollTop + activeViewportHeight) / safeRowHeight) + overscanRows);
 
   const visibleRows = useMemo(() => {
     const rows = [];
@@ -85,13 +142,13 @@ export function VirtualGrid<T>({
       if (rowItems.length > 0) {
         rows.push({
           rowIndex: r,
-          offsetTop: r * rowHeight,
+          offsetTop: r * safeRowHeight,
           items: rowItems,
         });
       }
     }
     return rows;
-  }, [startRow, endRow, columns, rowHeight, items]);
+  }, [startRow, endRow, columns, safeRowHeight, items]);
 
   return (
     <div

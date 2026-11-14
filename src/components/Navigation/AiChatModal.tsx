@@ -15,6 +15,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { AiService, ChatMessage, AssistantRole, GeminiModelId } from '../../services/AiService';
+import { useTranslation } from '../../i18n';
 
 interface AiChatModalProps {
   isOpen: boolean;
@@ -25,13 +26,13 @@ interface AiChatModalProps {
 export const AiChatModal: React.FC<AiChatModalProps> = ({
   isOpen,
   onClose,
-  channelsCount = 0,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>([
+  const { t, formatTime } = useTranslation();
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [
     {
       id: 'welcome',
       role: 'model',
-      content: `Hello! I am your **webOS IPTV AI Assistant** powered by Google Gemini.\n\nAsk me for channel recommendations, technical stream analysis (HEVC, bitrates, audio codecs), buffer optimization, or live sports schedules!`,
+      content: t('ai.welcome'),
       timestamp: Date.now(),
     },
   ]);
@@ -90,7 +91,7 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
       };
       setMessages((prev) => [...prev, assistantMsg]);
     } catch (err: any) {
-      setError(err.message || 'Failed to contact Gemini API. Please check your network or API key.');
+      setError(err.message || t('ai.error'));
     } finally {
       setIsLoading(false);
     }
@@ -101,7 +102,7 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
       {
         id: `welcome-${Date.now()}`,
         role: 'model',
-        content: `Conversation cleared. How can I help you with your IPTV streaming today?`,
+        content: t('ai.cleared'),
         timestamp: Date.now(),
       },
     ]);
@@ -109,20 +110,27 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
   };
 
   const starterPrompts = [
-    { label: 'Recommend 4K Movies', text: 'Recommend top 4K UHD movies available for on-demand streaming.' },
-    { label: 'Explain HEVC vs AVC', text: 'What are the bitrate and quality differences between HEVC (H.265) and AVC (H.264) on LG webOS TVs?' },
-    { label: 'Buffer for Live Sports', text: 'What is the optimal buffer size preset for watching live soccer/football without delay or freeze?' },
-    { label: 'Audio Codec Guide', text: 'Explain Dolby Atmos and 5.1 Surround passthrough over eARC on Smart TVs.' },
+    { label: t('ai.prompt1Label'), text: t('ai.prompt1Text') },
+    { label: t('ai.prompt2Label'), text: t('ai.prompt2Text') },
+    { label: t('ai.prompt3Label'), text: t('ai.prompt3Text') },
+    { label: t('ai.prompt4Label'), text: t('ai.prompt4Text') },
   ];
 
+  const activeTopic =
+    role === 'tech'
+      ? t('ai.topicTech')
+      : role === 'sports'
+      ? t('ai.topicSports')
+      : t('ai.topicGeneral');
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 animate-fadeIn select-none">
+    <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 sm:p-6 animate-fadeIn select-none">
       <div className="bg-[#10121a] border border-white/15 rounded-3xl max-w-3xl w-full h-[85vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header Strip */}
-        <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between bg-black/40 shrink-0">
-          <div className="flex items-center space-x-3">
+        <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between bg-black/40 shrink-0 gap-3">
+          <div className="flex items-center space-x-3 min-w-0">
             <div
-              className="w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg"
+              className="w-10 h-10 rounded-2xl flex items-center justify-center shadow-lg shrink-0"
               style={{
                 background: 'var(--tv-accent-gradient, var(--tv-accent))',
                 boxShadow: '0 4px 14px var(--tv-accent-glow)',
@@ -130,33 +138,33 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
             >
               <Sparkles className="w-5 h-5 text-black" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center space-x-2">
-                <h3 className="font-extrabold text-base text-white tracking-wide">
-                  Gemini TV Assistant
+                <h3 className="font-extrabold text-base text-white tracking-wide truncate">
+                  {t('ai.title')}
                 </h3>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] border border-[var(--tv-accent-border)]">
-                  MULTI-TURN
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] border border-[var(--tv-accent-border)] shrink-0">
+                  {t('ai.multiTurnBadge')}
                 </span>
               </div>
-              <p className="text-[11px] text-zinc-400">
-                10-Foot AI Concierge for LG webOS Smart TVs
+              <p className="text-[11px] text-zinc-400 truncate">
+                {t('ai.subtitle')}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 shrink-0">
             <button
               onClick={handleClearHistory}
               className="tv-focusable p-2 rounded-xl bg-white/5 hover:bg-white/15 text-zinc-400 hover:text-white transition-colors"
-              title="Clear Conversation History"
+              title={t('ai.clearHistoryTitle')}
             >
               <Trash2 className="w-4 h-4" />
             </button>
             <button
               onClick={onClose}
               className="tv-focusable p-2 rounded-xl bg-white/5 hover:bg-white/15 text-zinc-400 hover:text-white transition-colors"
-              title="Close (ESC)"
+              title={t('ai.closeTitle')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -167,77 +175,77 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
         <div className="px-6 py-2.5 bg-white/5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
           {/* Role selector */}
           <div className="flex items-center space-x-1.5 text-xs">
-            <span className="text-zinc-400 text-[11px] font-semibold mr-1">Role:</span>
+            <span className="text-zinc-400 text-[11px] font-semibold mr-1">{t('ai.roleLabel')}</span>
             <button
               onClick={() => setRole('concierge')}
-              className={`tv-focusable px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center space-x-1 transition-all ${
+              className={`tv-focusable px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center space-x-1 transition-all shrink-0 ${
                 role === 'concierge'
                   ? 'bg-[var(--tv-accent)] text-black shadow-sm'
                   : 'bg-white/5 text-zinc-400 hover:text-white'
               }`}
             >
-              <Tv className="w-3 h-3" />
-              <span>TV Concierge</span>
+              <Tv className="w-3 h-3 shrink-0" />
+              <span>{t('ai.roleConcierge')}</span>
             </button>
             <button
               onClick={() => setRole('tech')}
-              className={`tv-focusable px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center space-x-1 transition-all ${
+              className={`tv-focusable px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center space-x-1 transition-all shrink-0 ${
                 role === 'tech'
                   ? 'bg-[var(--tv-accent)] text-black shadow-sm'
                   : 'bg-white/5 text-zinc-400 hover:text-white'
               }`}
             >
-              <Cpu className="w-3 h-3" />
-              <span>Codec & Tech</span>
+              <Cpu className="w-3 h-3 shrink-0" />
+              <span>{t('ai.roleTech')}</span>
             </button>
             <button
               onClick={() => setRole('sports')}
-              className={`tv-focusable px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center space-x-1 transition-all ${
+              className={`tv-focusable px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center space-x-1 transition-all shrink-0 ${
                 role === 'sports'
                   ? 'bg-[var(--tv-accent)] text-black shadow-sm'
                   : 'bg-white/5 text-zinc-400 hover:text-white'
               }`}
             >
-              <Trophy className="w-3 h-3" />
-              <span>Live Sports</span>
+              <Trophy className="w-3 h-3 shrink-0" />
+              <span>{t('ai.roleSports')}</span>
             </button>
           </div>
 
           {/* Model selector */}
           <div className="flex items-center space-x-1 text-xs">
-            <span className="text-zinc-400 text-[11px] font-semibold mr-1">Model:</span>
+            <span className="text-zinc-400 text-[11px] font-semibold mr-1">{t('ai.modelLabel')}</span>
             <button
               onClick={() => setModel('gemini-3.5-flash')}
-              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold transition-all ${
+              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold transition-all shrink-0 ${
                 model === 'gemini-3.5-flash'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                   : 'text-zinc-400 hover:text-white'
               }`}
-              title="gemini-3.5-flash: Balanced & versatile for general tasks"
+              title={t('ai.modelFlashTitle')}
             >
-              3.5-Flash (General)
+              {t('ai.modelFlash')}
             </button>
             <button
               onClick={() => setModel('gemini-3.1-flash-lite')}
-              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold transition-all ${
+              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold transition-all shrink-0 ${
                 model === 'gemini-3.1-flash-lite'
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                   : 'text-zinc-400 hover:text-white'
               }`}
-              title="gemini-3.1-flash-lite: Ultra-fast responses for quick queries"
+              title={t('ai.modelLiteTitle')}
             >
-              3.1-Lite (Fast)
+              {t('ai.modelLite')}
             </button>
             <button
               onClick={() => setModel('gemini-3.1-pro-preview')}
-              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold transition-all ${
+              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold transition-all shrink-0 ${
                 model === 'gemini-3.1-pro-preview'
                   ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
                   : 'text-zinc-400 hover:text-white'
               }`}
-              title="gemini-3.1-pro-preview: Deep reasoning for complex stream architecture"
+              title={t('ai.modelProTitle')}
             >
-              3.1-Pro (Complex)
+              {t('ai.modelPro')}
             </button>
           </div>
         </div>
@@ -274,7 +282,7 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
                       isUser ? 'text-black' : 'text-zinc-400'
                     }`}
                   >
-                    {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {formatTime(m.timestamp)}
                   </span>
                 </div>
               </div>
@@ -296,19 +304,19 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
                   className="w-2 h-2 rounded-full bg-[var(--tv-accent)] animate-bounce"
                   style={{ animationDelay: '0.3s' }}
                 />
-                <span className="text-xs text-zinc-400 ml-2">Gemini is thinking...</span>
+                <span className="text-xs text-zinc-400 ml-2">{t('ai.thinking')}</span>
               </div>
             </div>
           )}
 
           {error && (
-            <div className="p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-300 text-xs flex items-center justify-between">
-              <span>{error}</span>
+            <div className="p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-300 text-xs flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate">{error}</span>
               <button
                 onClick={() => handleSend(messages[messages.length - 1]?.content)}
-                className="px-2 py-1 rounded bg-red-500/30 text-white font-bold text-[11px]"
+                className="px-2 py-1 rounded bg-red-500/30 text-white font-bold text-[11px] shrink-0"
               >
-                Retry
+                {t('common.retry')}
               </button>
             </div>
           )}
@@ -319,7 +327,7 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
         {/* Quick Starter Prompts Strip */}
         {messages.length <= 3 && !isLoading && (
           <div className="px-6 py-2 border-t border-white/5 flex items-center space-x-2 overflow-x-auto shrink-0">
-            <span className="text-[10px] text-zinc-500 font-bold uppercase shrink-0">Try:</span>
+            <span className="text-[10px] text-zinc-500 font-bold uppercase shrink-0">{t('ai.tryPrefix')}</span>
             {starterPrompts.map((p, idx) => (
               <button
                 key={idx}
@@ -344,7 +352,7 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
             <input
               ref={inputRef}
               type="text"
-              placeholder={`Ask Gemini about ${role === 'tech' ? 'codecs & bitrates' : role === 'sports' ? 'live sports fixtures' : 'movies, channels & shows'}...`}
+              placeholder={t('ai.inputPlaceholder', { topic: activeTopic })}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={isLoading}
@@ -354,10 +362,10 @@ export const AiChatModal: React.FC<AiChatModalProps> = ({
             <button
               type="submit"
               disabled={isLoading || !input.trim()}
-              className="tv-focusable px-5 py-3 rounded-2xl bg-[var(--tv-accent)] text-black font-extrabold text-xs sm:text-sm flex items-center space-x-2 shadow-lg disabled:opacity-40 transition-all hover:scale-105"
+              className="tv-focusable px-5 py-3 rounded-2xl bg-[var(--tv-accent)] text-black font-extrabold text-xs sm:text-sm flex items-center space-x-2 shadow-lg disabled:opacity-40 transition-all hover:scale-105 shrink-0"
             >
-              <span>Send</span>
-              <Send className="w-4 h-4 ml-0.5" />
+              <span>{t('ai.send')}</span>
+              <Send className="w-4 h-4 ml-0.5 shrink-0" />
             </button>
           </form>
         </div>

@@ -15,14 +15,17 @@
 
 import { Program } from '../types/iptv';
 import { IndexedDbService } from './IndexedDbService';
+import { EpgWorkerClient } from '../workers/epg-worker';
+import { ImdbService } from './ImdbService';
 
 const CACHE_SETTINGS_KEY = 'webos_iptv_cache_settings_v1';
 const CACHE_METRICS_KEY = 'webos_iptv_cache_metrics_v1';
+const MAX_EPG_PROGRAMS_IN_RAM = 8000;
 
 export interface CacheSettings {
   autoCleanEnabled: boolean;
   intervalMinutes: number; // e.g. 60 (1h), 360 (6h), 720 (12h), 1440 (24h)
-  purgePastEpgHours: number; // Purge EPG programs older than X hours (default: 4 hours)
+  purgePastEpgHours: number; // Purge EPG programs older than X hours (default: 2 hours)
   clearTempImagesOnBoot: boolean;
   aggressiveMemoryCompaction: boolean; // Runs GC hints & collapses array pools
 }
@@ -38,8 +41,8 @@ export interface CacheMetrics {
 
 export const DEFAULT_CACHE_SETTINGS: CacheSettings = {
   autoCleanEnabled: true,
-  intervalMinutes: 180, // Clean every 3 hours by default
-  purgePastEpgHours: 4, // Purge EPG entries older than 4 hours ago
+  intervalMinutes: 60, // Clean every 1 hour by default for tight webOS 4.0 memory discipline
+  purgePastEpgHours: 2, // Purge EPG entries older than 2 hours ago
   clearTempImagesOnBoot: true,
   aggressiveMemoryCompaction: true,
 };
@@ -150,20 +153,20 @@ export class CacheManagerService {
   }
 
   /**
-   * Purges old EPG programs that are older than the configured threshold
+   * Purges old EPG programs that are older than the configured threshold and caps RAM footprint
    */
   static pruneEpgPrograms(
     currentPrograms: Program[],
-    maxAgeHours = 4
+    maxAgeHours = 2
   ): { kept: Program[]; prunedCount: number; freedBytesEst: number } {
     const cutoffTime = Date.now() - maxAgeHours * 60 * 60 * 1000;
+    const horizonTime = Date.now() + 24 * 60 * 60 * 1000;
     const kept: Program[] = [];
     let prunedCount = 0;
 
     for (let i = 0; i < currentPrograms.length; i++) {
       const prog = currentPrograms[i];
-      // If the program ended before cutoffTime, prune it
-      if (prog.end < cutoffTime) {
+      if (prog.end < cutoffTime || prog.start > horizonTime || kept.length >= MAX_EPG_PROGRAMS_IN_RAM) {
         prunedCount++;
       } else {
         kept.push(prog);
@@ -220,6 +223,13 @@ export class CacheManagerService {
         estimatedBytes += 64 * 1024;
       });
 
+      // 4. Prune bounded IMDb/metadata LRU cache
+      const imdbPruned = ImdbService.pruneCache(100);
+      if (imdbPruned > 0) {
+        clearedCount += imdbPruned;
+        estimatedBytes += imdbPruned * 2048;
+      }
+
     } catch (e) {
       console.warn('[CacheManager] Image cache purge warning:', e);
     }
@@ -228,7 +238,7 @@ export class CacheManagerService {
   }
 
   /**
-   * Run full maintenance cycle (cleans past EPG data, image assets, and triggers GC hint)
+   * Run full maintenance cycle (cleans past EPG data via Web Worker, image assets, and triggers GC hint)
    */
   static async runMaintenance(
     programs?: Program[],
@@ -245,13 +255,20 @@ export class CacheManagerService {
     let epgPruned = 0;
     let bytesFreed = 0;
 
-    // 1. Prune EPG if provided
+    // 1. Prune EPG off-thread via Web Worker if provided
     if (programs && programs.length > 0) {
-      const epgResult = this.pruneEpgPrograms(programs, settings.purgePastEpgHours);
-      epgPruned = epgResult.prunedCount;
-      bytesFreed += epgResult.freedBytesEst;
+      const cutoffTime = Date.now() - settings.purgePastEpgHours * 60 * 60 * 1000;
+      const horizonTime = Date.now() + 24 * 60 * 60 * 1000;
+      const workerPruned = await EpgWorkerClient.pruneEpgOffThread(
+        programs,
+        cutoffTime,
+        horizonTime,
+        MAX_EPG_PROGRAMS_IN_RAM
+      );
+      epgPruned = workerPruned.purgedCount;
+      bytesFreed += epgPruned * 280;
       if (epgPruned > 0 && onUpdatePrograms) {
-        onUpdatePrograms(epgResult.kept);
+        onUpdatePrograms(workerPruned.programs as Program[]);
       }
     }
 

@@ -2,6 +2,7 @@ import React from 'react';
 import { X, Radio, Heart } from 'lucide-react';
 import { Channel } from '../../types/iptv';
 import { VirtualList } from '../Common/VirtualList';
+import { useTranslation } from '../../i18n';
 
 interface ChannelQuickPickerProps {
   isOpen: boolean;
@@ -12,7 +13,7 @@ interface ChannelQuickPickerProps {
   favoriteIds: string[];
 }
 
-export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = ({
+export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = React.memo(({
   isOpen,
   onClose,
   channels,
@@ -20,9 +21,7 @@ export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = ({
   onSelectChannel,
   favoriteIds,
 }) => {
-  if (!isOpen) return null;
-
-  const currentIdx = channels.findIndex(c => c.id === currentChannelId);
+  const { t } = useTranslation();
   const [rootFs, setRootFs] = React.useState(16);
 
   React.useEffect(() => {
@@ -35,16 +34,24 @@ export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = ({
     return () => window.removeEventListener('resize', updateFs);
   }, []);
 
+  if (!isOpen) return null;
+
+  const currentIdx = channels.findIndex((c) => c.id === currentChannelId);
+
   return (
-    <div className="fixed inset-y-0 left-0 w-[clamp(18rem,24vw,28rem)] z-50 bg-[#0e0e13]/95 backdrop-blur-xl border-r border-white/10 p-6 flex flex-col shadow-2xl">
-      <div className="flex items-center justify-between pb-4 border-b border-white/10">
-        <div className="flex items-center space-x-2">
-          <Radio className="w-5 h-5 text-[var(--tv-accent)]" />
-          <h3 className="text-base font-bold text-white">Channel Switcher</h3>
+    <div className="fixed inset-y-0 left-0 w-[clamp(20rem,26vw,30rem)] z-50 bg-[#0d1018]/98 border-r-2 border-[var(--tv-border)] p-6 flex flex-col shadow-2xl select-none">
+      <div className="flex items-center justify-between pb-4 border-b border-[var(--tv-border)]">
+        <div className="flex items-center space-x-2.5 min-w-0 flex-1 mr-2">
+          <Radio className="w-5 h-5 text-[var(--tv-accent)] shrink-0" />
+          <h3 className="text-base sm:text-lg font-black text-white truncate min-w-0">
+            {t('player.channelSwitcher')}
+          </h3>
         </div>
         <button
           onClick={onClose}
-          className="p-1.5 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white"
+          className="tv-focusable p-2 min-h-[2.75rem] min-w-[2.75rem] flex items-center justify-center rounded-full hover:bg-white/15 text-zinc-300 hover:text-white shrink-0"
+          title={t('common.close')}
+          aria-label={t('common.close')}
         >
           <X className="w-5 h-5" />
         </button>
@@ -53,9 +60,12 @@ export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = ({
       <div className="flex-1 mt-4 overflow-hidden">
         <VirtualList
           items={channels}
-          itemHeight={Math.round(4 * rootFs)}
+          itemHeight={Math.round(4.5 * rootFs)}
           viewportHeight={600}
+          overscan={2}
+          maxDomNodes={15}
           focusedIndex={currentIdx}
+          getItemKey={(ch) => ch.id}
           renderItem={(ch, _, isFocused) => {
             const isCurrent = ch.id === currentChannelId;
             const isFav = favoriteIds.includes(ch.id);
@@ -66,21 +76,21 @@ export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = ({
                   onSelectChannel(ch);
                   onClose();
                 }}
-                className={`mx-1 p-2.5 rounded-xl cursor-pointer flex items-center justify-between transition-colors ${
+                className={`mx-1 p-3 rounded-xl cursor-pointer flex items-center justify-between transition-colors ${
                   isCurrent
-                    ? 'bg-[var(--tv-accent)] text-black font-bold shadow-md shadow-[var(--tv-accent-glow)]'
+                    ? 'bg-[var(--tv-accent)] text-black font-black shadow-md shadow-[var(--tv-accent-glow)]'
                     : isFocused
-                    ? 'bg-white/20 text-white'
-                    : 'hover:bg-white/10 text-zinc-300'
+                    ? 'bg-white/20 text-white border-2 border-[var(--tv-accent)]'
+                    : 'hover:bg-white/10 text-zinc-200 border border-transparent'
                 }`}
               >
-                <div className="flex items-center space-x-3 min-w-0 flex-1 overflow-hidden pr-2">
-                  <span className={`text-xs font-mono font-black shrink-0 ${isCurrent ? 'text-black' : 'text-[var(--tv-accent)]'}`}>
+                <div className="flex items-center space-x-3.5 min-w-0 flex-1 overflow-hidden pr-2">
+                  <span className={`text-sm sm:text-base font-mono font-black shrink-0 ${isCurrent ? 'text-black' : 'text-[var(--tv-accent)]'}`}>
                     #{ch.num.toString().padStart(2, '0')}
                   </span>
                   <div className="min-w-0 flex-1 overflow-hidden leading-tight">
-                    <div className="text-sm truncate whitespace-nowrap font-bold">{ch.name}</div>
-                    <div className={`text-[0.6875rem] truncate whitespace-nowrap mt-0.5 ${isCurrent ? 'text-black/80' : 'text-zinc-400'}`}>
+                    <div className="text-sm sm:text-base truncate whitespace-nowrap font-extrabold">{ch.name}</div>
+                    <div className={`text-xs truncate whitespace-nowrap mt-0.5 font-semibold ${isCurrent ? 'text-black/80' : 'text-zinc-300'}`}>
                       {ch.group}
                     </div>
                   </div>
@@ -88,11 +98,11 @@ export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = ({
 
                 <div className="flex items-center space-x-2 shrink-0">
                   {ch.resolution === '4K' && (
-                    <span className="px-1.5 py-0.5 rounded bg-black/30 text-[0.625rem] font-black uppercase">
-                      4K
+                    <span className="px-2 py-0.5 rounded bg-black/40 border border-white/15 text-xs font-black uppercase shrink-0">
+                      {t('common.uhd4k')}
                     </span>
                   )}
-                  {isFav && <Heart className="w-3.5 h-3.5 fill-red-500 text-red-500" />}
+                  {isFav && <Heart className="w-4 h-4 fill-red-500 text-red-500 shrink-0" />}
                 </div>
               </div>
             );
@@ -101,4 +111,4 @@ export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = ({
       </div>
     </div>
   );
-};
+});

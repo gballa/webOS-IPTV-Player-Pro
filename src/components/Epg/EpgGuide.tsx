@@ -4,6 +4,7 @@ import { Calendar, Clock, Play, Bell, History, Radio, ChevronRight, Check, Searc
 import { StorageService } from '../../services/StorageService';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { VirtualList } from '../Common/VirtualList';
+import { useTranslation } from '../../i18n';
 
 interface EpgGuideProps {
   channels: Channel[];
@@ -11,6 +12,7 @@ interface EpgGuideProps {
   currentChannel: Channel;
   onSelectChannel: (channel: Channel, goFullscreen?: boolean) => void;
   onPlayCatchup?: (program: Program, channel: Channel) => void;
+  onBackToHome?: () => void;
 }
 
 export const EpgGuide: React.FC<EpgGuideProps> = ({
@@ -19,7 +21,9 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
   currentChannel,
   onSelectChannel,
   onPlayCatchup,
+  onBackToHome,
 }) => {
+  const { t, formatTime: formatLocaleTime, formatNumber } = useTranslation();
   const [selectedChannelId, setSelectedChannelId] = useState(currentChannel.id);
   const [selectedProgram, setSelectedProgram] = useState<Program | null>(null);
   const [reminderSet, setReminderSet] = useState(false);
@@ -38,7 +42,7 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const itemHeight = Math.round(3.875 * rootFs);
+  const itemHeight = Math.max(74, Math.min(240, Math.round(rootFs * 4.15)));
 
   const filteredChannels = useMemo(() => {
     if (!searchQuery.trim()) return channels;
@@ -77,50 +81,97 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
     }
   }, [selectedProgram]);
 
-  // Remote key navigation in EPG
+  const epgNavRef = React.useRef({
+    filteredChannels,
+    selectedChannelId,
+    selectedProgram,
+    selectedChannel,
+    channelPrograms,
+    onSelectChannel,
+    onPlayCatchup,
+  });
+  epgNavRef.current = {
+    filteredChannels,
+    selectedChannelId,
+    selectedProgram,
+    selectedChannel,
+    channelPrograms,
+    onSelectChannel,
+    onPlayCatchup,
+  };
+
+  // Remote key navigation in EPG (mounted once for instant channel/program stepping)
   useEffect(() => {
     const unsubscribe = globalRemote.subscribe((event: RemoteEvent) => {
+      const s = epgNavRef.current;
+      if (document.activeElement?.tagName === 'INPUT') {
+        if (event.action === 'DOWN' || event.action === 'ENTER') {
+          (document.activeElement as HTMLElement).blur();
+          event.stopDefaultNavigation?.();
+        }
+        return;
+      }
+
       switch (event.action) {
         case 'UP': {
-          // Move up in channel list
-          const idx = channels.findIndex(c => c.id === selectedChannelId);
+          event.stopDefaultNavigation?.();
+          const idx = s.filteredChannels.findIndex(c => c.id === s.selectedChannelId);
           if (idx > 0) {
-            setSelectedChannelId(channels[idx - 1].id);
+            setSelectedChannelId(s.filteredChannels[idx - 1].id);
+          } else if (idx === -1 && s.filteredChannels.length > 0) {
+            setSelectedChannelId(s.filteredChannels[0].id);
           }
           break;
         }
         case 'DOWN': {
-          // Move down in channel list
-          const idx = channels.findIndex(c => c.id === selectedChannelId);
-          if (idx < channels.length - 1) {
-            setSelectedChannelId(channels[idx + 1].id);
+          event.stopDefaultNavigation?.();
+          const idx = s.filteredChannels.findIndex(c => c.id === s.selectedChannelId);
+          if (idx >= 0 && idx < s.filteredChannels.length - 1) {
+            setSelectedChannelId(s.filteredChannels[idx + 1].id);
+          } else if (idx === -1 && s.filteredChannels.length > 0) {
+            setSelectedChannelId(s.filteredChannels[0].id);
+          }
+          break;
+        }
+        case 'LEFT': {
+          event.stopDefaultNavigation?.();
+          const idx = s.channelPrograms.findIndex(p => p.id === s.selectedProgram?.id);
+          if (idx > 0) {
+            setSelectedProgram(s.channelPrograms[idx - 1]);
+          }
+          break;
+        }
+        case 'RIGHT': {
+          event.stopDefaultNavigation?.();
+          const idx = s.channelPrograms.findIndex(p => p.id === s.selectedProgram?.id);
+          if (idx >= 0 && idx < s.channelPrograms.length - 1) {
+            setSelectedProgram(s.channelPrograms[idx + 1]);
           }
           break;
         }
         case 'ENTER':
-          if (selectedProgram) {
-            const now = Date.now();
-            if (selectedProgram.end <= now && onPlayCatchup) {
-              // Past program -> Catch-up
-              onPlayCatchup(selectedProgram, selectedChannel);
+          event.stopDefaultNavigation?.();
+          if (s.selectedProgram && s.selectedChannel) {
+            const curTime = Date.now();
+            if (s.selectedProgram.end <= curTime && s.onPlayCatchup) {
+              s.onPlayCatchup(s.selectedProgram, s.selectedChannel);
             } else {
-              // Current or future -> tune live channel
-              onSelectChannel(selectedChannel, true);
+              s.onSelectChannel(s.selectedChannel, true);
             }
           }
           break;
         case 'GREEN': {
-          // Jump to currently playing program (today / live now)
-          const now = Date.now();
-          const live = channelPrograms.find(p => p.start <= now && p.end > now);
+          event.stopDefaultNavigation?.();
+          const curTime = Date.now();
+          const live = s.channelPrograms.find(p => p.start <= curTime && p.end > curTime);
           if (live) setSelectedProgram(live);
           break;
         }
       }
-    });
+    }, true);
 
     return () => unsubscribe();
-  }, [channels, selectedChannelId, selectedProgram, selectedChannel, channelPrograms, onSelectChannel, onPlayCatchup]);
+  }, []);
 
   const handleToggleReminder = () => {
     if (!selectedProgram) return;
@@ -141,47 +192,63 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
 
   const now = Date.now();
 
-  const formatTime = (ts: number) => {
-    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
+  const formatTime = (ts: number) => formatLocaleTime(ts);
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-[#0a0a0c]">
-      {/* Pane 1 (Left): Channels List */}
-      <div className="w-[var(--tv-sidebar-width,20rem)] border-r border-white/10 bg-[#0f0f14]/80 p-3.5 flex flex-col shrink-0">
-        <div className="flex items-center justify-between mb-3 px-1">
-          <div className="flex items-center space-x-2 text-xs font-bold text-zinc-400 uppercase tracking-wider">
-            <Calendar className="w-4 h-4 text-[var(--tv-accent)]" />
-            <span>Channels Schedule</span>
+    <div className="flex-1 flex overflow-hidden bg-[var(--tv-bg-primary)]">
+      {/* Pane 1 (Left): Channels List (unified 22% sidebar matching Live TV & VOD) */}
+      <div className="w-[22%] min-w-[15.5rem] max-w-[20rem] border-r border-white/10 bg-[#0e111a] flex flex-col shrink-0 overflow-hidden">
+        {/* Top Active Header Pill */}
+        <div className="px-3.5 py-3 border-b border-white/10 bg-[#121622] shrink-0 flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2.5 truncate min-w-0">
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border bg-[#181d2a] border-white/10 text-[var(--tv-accent)]">
+              <Calendar className="w-4 h-4" />
+            </div>
+            <span className="font-extrabold text-sm sm:text-base text-white truncate">{t('epg.title')}</span>
           </div>
-          <span className="text-[0.6875rem] font-mono font-bold text-[var(--tv-accent)]">
-            {filteredChannels.length}
+          <span className="text-xs sm:text-sm font-mono font-bold text-zinc-200 px-2.5 py-0.5 rounded-md bg-white/10 shrink-0">
+            {formatNumber(filteredChannels.length)}
           </span>
         </div>
 
-        {/* Search Bar for fast navigation across 10K+ channels */}
-        <div className="relative mb-2.5">
-          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search channels..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-white/5 border border-white/10 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[var(--tv-accent)]"
-          />
+        <div className="p-2.5 pb-0 shrink-0 space-y-2.5">
+          {onBackToHome && (
+            <button
+              onClick={onBackToHome}
+              className="tv-focusable w-full min-h-[3.1rem] px-3.5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-bold text-sm flex items-center justify-between cursor-pointer gap-2"
+            >
+              <span className="truncate">← {t('common.backToHome')}</span>
+              <span className="px-2 py-0.5 rounded bg-black/40 text-xs font-mono text-[var(--tv-accent)] shrink-0">
+                {t('common.back')}
+              </span>
+            </button>
+          )}
+
+          {/* Search Bar for fast navigation across 10K+ channels */}
+          <div className="relative">
+            <Search className="w-5 h-5 text-zinc-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder={t('epg.searchPlaceholder')}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full min-h-[3.1rem] bg-[#171b26] border border-white/15 rounded-xl pl-11 pr-3 py-2.5 text-sm sm:text-base font-semibold text-white placeholder-zinc-400 focus:outline-none focus:border-[var(--tv-accent)]"
+            />
+          </div>
         </div>
 
-        <div className="flex-1 overflow-hidden" style={{ contain: 'strict' }}>
+        <div className="flex-1 overflow-hidden p-2.5" style={{ contain: 'strict' }}>
           {filteredChannels.length === 0 ? (
-            <div className="h-full flex items-center justify-center text-zinc-500 text-xs">
-              No channels match "{searchQuery}"
+            <div className="h-full flex items-center justify-center text-zinc-300 text-sm sm:text-base font-semibold text-center px-3">
+              {t('epg.noMatch', { query: searchQuery })}
             </div>
           ) : (
             <VirtualList
               items={filteredChannels}
               itemHeight={itemHeight}
               viewportHeight={viewportHeight}
-              overscan={4}
+              overscan={2}
+              maxDomNodes={15}
               getItemKey={(ch) => ch.id}
               focusedIndex={filteredChannels.findIndex((c) => c.id === selectedChannelId)}
               renderItem={(ch) => {
@@ -190,25 +257,26 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
                   <button
                     key={ch.id}
                     onClick={() => setSelectedChannelId(ch.id)}
-                    className={`tv-focusable w-full h-[3.625rem] p-2.5 my-[0.125rem] rounded-xl text-left flex items-center justify-between border transition-all ${
+                    className={`tv-focusable w-full px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between border transition-colors duration-75 ${
                       isSelected
-                        ? 'bg-[var(--tv-accent)] text-black border-[var(--tv-accent)] shadow-md shadow-[var(--tv-accent-glow)] font-bold'
-                        : 'bg-white/5 border-white/5 text-zinc-300 hover:bg-white/10 hover:text-white'
+                        ? 'bg-[var(--tv-accent)] text-black border-white font-black z-10'
+                        : 'bg-[#171b26] border-white/10 text-zinc-200 hover:border-white/30 hover:text-white'
                     }`}
+                    style={{ height: Math.max(52, itemHeight - 8), ...(isSelected ? { boxShadow: '0 0 0 3px #ffffff, 0 0 14px var(--tv-accent-glow)' } : {}) }}
                   >
-                    <div className="flex items-center space-x-2.5 truncate min-w-0 pr-1">
+                    <div className="flex items-center space-x-3 truncate min-w-0 pr-1.5">
                       <span
-                        className={`text-xs font-mono font-black shrink-0 ${
+                        className={`text-sm sm:text-base font-mono font-black shrink-0 ${
                           isSelected ? 'text-black' : 'text-[var(--tv-accent)]'
                         }`}
                       >
-                        {ch.num.toString().padStart(2, '0')}
+                        #{ch.num.toString().padStart(2, '0')}
                       </span>
                       <div className="truncate min-w-0">
-                        <div className="text-xs font-bold truncate leading-tight">{ch.name}</div>
+                        <div className="text-sm sm:text-base font-extrabold truncate leading-tight">{ch.name}</div>
                         <div
-                          className={`text-[0.6875rem] truncate ${
-                            isSelected ? 'text-black/80' : 'text-zinc-500'
+                          className={`text-xs sm:text-sm font-semibold truncate ${
+                            isSelected ? 'text-black/80' : 'text-zinc-400'
                           }`}
                         >
                           {ch.group}
@@ -216,8 +284,8 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
                       </div>
                     </div>
                     <ChevronRight
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isSelected ? 'text-black' : 'text-zinc-600'
+                      className={`w-5 h-5 shrink-0 ${
+                        isSelected ? 'text-black' : 'text-zinc-400'
                       }`}
                     />
                   </button>
@@ -230,25 +298,25 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
 
       {/* Pane 2 (Center): Timeline Schedule Grid */}
       <div className="flex-1 p-6 flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center space-x-3">
-            <h2 className="text-xl font-bold text-white flex items-center space-x-2">
-              <span className="font-mono text-[var(--tv-accent)]">CH {selectedChannel.num}</span>
-              <span>{selectedChannel.name}</span>
+        <div className="flex items-center justify-between mb-4 gap-3">
+          <div className="flex items-center space-x-3 min-w-0">
+            <h2 className="text-xl sm:text-2xl font-black text-white flex items-center space-x-2.5 min-w-0">
+              <span className="font-mono text-[var(--tv-accent)] shrink-0">CH {selectedChannel.num}</span>
+              <span className="truncate">{selectedChannel.name}</span>
             </h2>
-            <span className="px-2 py-0.5 rounded bg-white/10 text-xs font-semibold text-zinc-400">
+            <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-xs font-bold text-zinc-200 shrink-0">
               {selectedChannel.group}
             </span>
           </div>
 
-          <div className="flex items-center space-x-2 text-xs text-zinc-400">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-            <span>Green: Now Playing</span>
+          <div className="flex items-center space-x-2 text-xs sm:text-sm font-bold text-zinc-300 shrink-0">
+            <span className="w-3 h-3 rounded-full bg-emerald-500 shrink-0"></span>
+            <span className="truncate">{t('epg.greenNowPlaying')}</span>
           </div>
         </div>
 
         {/* Chronological timeline entries */}
-        <div className="flex-1 overflow-y-auto space-y-2.5 pr-2">
+        <div className="flex-1 overflow-y-auto space-y-3 pr-2">
           {channelPrograms.map((prog) => {
             const isCurrentlyAiring = prog.start <= now && prog.end > now;
             const isPast = prog.end <= now;
@@ -263,38 +331,38 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
                     ? 'bg-white/15 border-[var(--tv-accent)] shadow-xl shadow-[var(--tv-accent-glow)]'
                     : isCurrentlyAiring
                     ? 'bg-[var(--tv-accent-subtle)] border-[var(--tv-accent-border)] text-white'
-                    : 'bg-white/5 border-white/5 hover:bg-white/10 text-zinc-300'
+                    : 'bg-[var(--tv-bg-surface)] border-[var(--tv-border)] hover:bg-[var(--tv-bg-elevated)] text-zinc-200'
                 }`}
               >
-                <div className="flex items-center justify-between mb-1.5">
-                  <div className="flex items-center space-x-3">
-                    <div className="flex items-center space-x-1.5 text-xs font-mono font-bold text-[var(--tv-accent)]">
-                      <Clock className="w-3.5 h-3.5" />
+                <div className="flex items-center justify-between mb-1.5 gap-2">
+                  <div className="flex items-center space-x-3 flex-wrap gap-y-1">
+                    <div className="flex items-center space-x-1.5 text-xs sm:text-sm font-mono font-black text-[var(--tv-accent)]">
+                      <Clock className="w-4 h-4 shrink-0" />
                       <span>{formatTime(prog.start)} - {formatTime(prog.end)}</span>
                     </div>
 
                     {isCurrentlyAiring && (
-                      <span className="px-2 py-0.5 rounded bg-red-600/30 border border-red-500 text-red-400 text-[0.625rem] font-black uppercase tracking-wider animate-pulse">
-                        LIVE NOW
+                      <span className="px-2.5 py-0.5 rounded-md bg-red-600 text-white text-xs font-black uppercase tracking-wider shadow-sm shrink-0">
+                        {t('epg.liveNowBadge')}
                       </span>
                     )}
 
                     {isPast && (
-                      <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 text-[0.625rem] font-bold">
-                        Catch-Up Available
+                      <span className="px-2.5 py-0.5 rounded-md bg-blue-500/25 text-blue-200 border border-blue-400/40 text-xs font-extrabold shrink-0">
+                        {t('epg.catchupAvailable')}
                       </span>
                     )}
                   </div>
 
                   {prog.category && (
-                    <span className="text-[0.625rem] font-semibold text-zinc-400 uppercase tracking-wider">
+                    <span className="text-xs font-bold text-zinc-300 uppercase tracking-wider shrink-0">
                       {prog.category}
                     </span>
                   )}
                 </div>
 
-                <div className="text-base font-bold text-white mb-1">{prog.title}</div>
-                <p className="text-xs text-zinc-400 line-clamp-2">{prog.description}</p>
+                <div className="text-base sm:text-lg font-extrabold text-white mb-1">{prog.title}</div>
+                <p className="text-xs sm:text-sm text-zinc-300 line-clamp-2">{prog.description}</p>
               </div>
             );
           })}
@@ -302,73 +370,73 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
       </div>
 
       {/* Pane 3 (Right): Program Detail & Action Pane */}
-      <div className="w-[var(--tv-preview-width,24rem)] border-l border-white/10 bg-[#0f0f14]/90 p-6 flex flex-col justify-between shrink-0">
+      <div className="w-[var(--tv-preview-width,24rem)] border-l border-[var(--tv-border)] bg-[var(--tv-bg-surface)] p-6 flex flex-col justify-between shrink-0">
         {selectedProgram ? (
           <>
             <div className="space-y-4">
-              <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-[var(--tv-accent)]">
-                <Clock className="w-4 h-4" />
-                <span>Program Details</span>
+              <div className="flex items-center space-x-2 text-xs sm:text-sm font-black uppercase tracking-wider text-[var(--tv-accent)]">
+                <Clock className="w-4 h-4 shrink-0" />
+                <span className="truncate">{t('epg.programDetails')}</span>
               </div>
 
               <div>
-                <span className="text-xs font-mono font-bold text-zinc-400 block mb-1">
+                <span className="text-xs sm:text-sm font-mono font-bold text-zinc-300 block mb-1">
                   {formatTime(selectedProgram.start)} - {formatTime(selectedProgram.end)}
                 </span>
-                <h3 className="text-xl font-bold text-white mb-2 leading-tight">
+                <h3 className="text-xl sm:text-2xl font-black text-white mb-2 leading-tight">
                   {selectedProgram.title}
                 </h3>
                 <div className="flex items-center space-x-2">
-                  <span className="px-2 py-0.5 rounded bg-white/10 text-xs font-semibold text-zinc-300">
-                    {selectedProgram.category || 'General'}
+                  <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/15 text-xs font-bold text-zinc-200">
+                    {selectedProgram.category || t('common.general')}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-white/10 text-xs font-semibold text-zinc-300">
+                  <span className="px-2.5 py-1 rounded-md bg-white/10 border border-white/15 text-xs font-bold text-zinc-200">
                     {selectedProgram.rating || 'TV-G'}
                   </span>
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-xs text-zinc-300 leading-relaxed max-h-56 overflow-y-auto">
-                {selectedProgram.description || 'No detailed broadcast synopsis provided.'}
+              <div className="p-4 rounded-2xl bg-[var(--tv-bg-elevated)] border border-[var(--tv-border)] text-xs sm:text-sm text-zinc-200 leading-relaxed max-h-56 overflow-y-auto">
+                {selectedProgram.description || t('epg.noSynopsis')}
               </div>
             </div>
 
             {/* Action Buttons */}
-            <div className="space-y-3 pt-6 border-t border-white/10">
+            <div className="space-y-3 pt-6 border-t border-[var(--tv-border)]">
               {selectedProgram.end <= now ? (
                 <button
                   onClick={() => onPlayCatchup?.(selectedProgram, selectedChannel)}
-                  className="tv-focusable w-full py-3.5 rounded-2xl bg-[var(--tv-accent)] hover:brightness-110 text-black font-extrabold text-sm flex items-center justify-center space-x-2 shadow-lg shadow-[var(--tv-accent-glow)]"
+                  className="tv-focusable w-full min-h-[3.25rem] py-3.5 px-4 rounded-2xl bg-[var(--tv-accent)] hover:brightness-110 text-black font-black text-sm flex items-center justify-center space-x-2 shadow-lg shadow-[var(--tv-accent-glow)]"
                 >
-                  <History className="w-4 h-4" />
-                  <span>Play Catch-Up Timeshift</span>
+                  <History className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{t('epg.playCatchup')}</span>
                 </button>
               ) : selectedProgram.start <= now && selectedProgram.end > now ? (
                 <button
                   onClick={() => onSelectChannel(selectedChannel, true)}
-                  className="tv-focusable w-full py-3.5 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-sm flex items-center justify-center space-x-2 shadow-lg shadow-red-600/30"
+                  className="tv-focusable w-full min-h-[3.25rem] py-3.5 px-4 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-black text-sm flex items-center justify-center space-x-2 shadow-lg shadow-red-600/30"
                 >
-                  <Play className="w-4 h-4 fill-white" />
-                  <span>Tune Live Broadcast</span>
+                  <Play className="w-4 h-4 fill-white shrink-0" />
+                  <span className="truncate">{t('epg.tuneLive')}</span>
                 </button>
               ) : (
                 <button
                   onClick={handleToggleReminder}
-                  className={`tv-focusable w-full py-3.5 rounded-2xl font-extrabold text-sm flex items-center justify-center space-x-2 transition-colors ${
+                  className={`tv-focusable w-full min-h-[3.25rem] py-3.5 px-4 rounded-2xl font-black text-sm flex items-center justify-center space-x-2 transition-colors ${
                     reminderSet
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                      : 'bg-white/10 hover:bg-white/20 text-white border border-white/20'
+                      : 'bg-white/10 hover:bg-white/20 text-white border border-white/25'
                   }`}
                 >
                   {reminderSet ? (
                     <>
-                      <Check className="w-4 h-4" />
-                      <span>Reminder Scheduled</span>
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{t('epg.reminderScheduled')}</span>
                     </>
                   ) : (
                     <>
-                      <Bell className="w-4 h-4" />
-                      <span>Set Program Reminder</span>
+                      <Bell className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{t('epg.setReminder')}</span>
                     </>
                   )}
                 </button>
@@ -376,15 +444,15 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
 
               <button
                 onClick={() => onSelectChannel(selectedChannel, true)}
-                className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-zinc-300"
+                className="tv-focusable w-full min-h-[3rem] py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs sm:text-sm font-bold text-white truncate"
               >
-                Watch Current Channel Feed
+                {t('epg.watchCurrentFeed')}
               </button>
             </div>
           </>
         ) : (
-          <div className="h-full flex flex-col items-center justify-center text-zinc-500 text-sm">
-            Select a program to view details
+          <div className="h-full flex flex-col items-center justify-center text-zinc-400 text-sm font-bold text-center px-4">
+            {t('epg.selectProgramPrompt')}
           </div>
         )}
       </div>

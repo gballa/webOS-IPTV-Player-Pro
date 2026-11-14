@@ -20,6 +20,7 @@ import {
   Info,
 } from 'lucide-react';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
+import { useTranslation } from '../../i18n';
 
 interface QuickPageSwitcherProps {
   isOpen: boolean;
@@ -62,78 +63,88 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
   sleepTimerRemainingSec,
   onOpenSearch,
 }) => {
+  const { t, formatNumber } = useTranslation();
+
   const pages: PageItem[] = useMemo(
     () => [
       {
         id: 'home',
         num: 1,
-        label: 'Home',
-        badge: 'Dashboard',
+        label: t('switcher.homeLabel'),
+        badge: t('switcher.homeBadge'),
         icon: <Home className="w-6 h-6" />,
-        detail: 'Central entertainment hub featuring on-air channels, live stream player, and system telemetry.',
-        features: ['Main Dashboard', 'Top Channels', 'Instant PiP'],
+        detail: t('switcher.homeDetail'),
+        features: [t('switcher.homeFeat1'), t('switcher.homeFeat2'), t('switcher.homeFeat3')],
       },
       {
         id: 'live',
         num: 2,
-        label: 'Live TV',
+        label: t('switcher.liveLabel'),
         badge: currentChannel
-          ? `CH ${currentChannel.num} • Live`
-          : `${channelsCount >= 1000 ? `${(channelsCount / 1000).toFixed(1)}k` : channelsCount} Streams`,
+          ? t('switcher.liveBadgeChannel', { num: currentChannel.num })
+          : t('switcher.liveBadgeStreams', {
+              count: channelsCount >= 1000 ? `${(channelsCount / 1000).toFixed(1)}k` : formatNumber(channelsCount),
+            }),
         icon: <Tv className="w-6 h-6" />,
-        detail: 'Multi-group broadcast browser with strict 10K+ virtualization, stream codecs, bitrates, and live preview.',
-        features: ['Virtual List', 'Stream Diagnostics', 'Jump Steppers'],
+        detail: t('switcher.liveDetail'),
+        features: [t('switcher.liveFeat1'), t('switcher.liveFeat2'), t('switcher.liveFeat3')],
       },
       {
         id: 'epg',
         num: 3,
-        label: 'TV Guide',
-        badge: 'EPG Schedule',
+        label: t('switcher.epgLabel'),
+        badge: t('switcher.epgBadge'),
         icon: <Calendar className="w-6 h-6" />,
-        detail: 'Electronic program schedule grid with live program progress, future listings, and catch-up streams.',
-        features: ['Multi-Day EPG', 'Catch-Up Play', 'Reminders'],
+        detail: t('switcher.epgDetail'),
+        features: [t('switcher.epgFeat1'), t('switcher.epgFeat2'), t('switcher.epgFeat3')],
       },
       {
         id: 'vod',
         num: 4,
-        label: 'Movies',
-        badge: `${moviesCount > 0 ? `${moviesCount} Films` : '4K Cinema'}`,
+        label: t('switcher.vodLabel'),
+        badge:
+          moviesCount > 0
+            ? t('switcher.vodBadgeCount', { count: formatNumber(moviesCount) })
+            : t('switcher.vodBadgeDefault'),
         icon: <Film className="w-6 h-6" />,
-        detail: 'On-demand 4K cinema library with Dolby Vision, HDR10, high-bitrate surround sound audio, and genre filters.',
-        features: ['Dolby Vision', 'Virtual Grid', 'Resume Progress'],
+        detail: t('switcher.vodDetail'),
+        features: [t('switcher.vodFeat1'), t('switcher.vodFeat2'), t('switcher.vodFeat3')],
       },
       {
         id: 'series',
         num: 5,
-        label: 'Series',
-        badge: `${seriesCount > 0 ? `${seriesCount} Series` : 'Boxsets'}`,
+        label: t('switcher.seriesLabel'),
+        badge:
+          seriesCount > 0
+            ? t('switcher.seriesBadgeCount', { count: formatNumber(seriesCount) })
+            : t('switcher.seriesBadgeDefault'),
         icon: <Clapperboard className="w-6 h-6" />,
-        detail: 'Complete TV serial boxsets with multi-season navigators, episode rosters, and binge playback.',
-        features: ['Seasons & Episodes', 'Next Episode', 'Watchlist'],
+        detail: t('switcher.seriesDetail'),
+        features: [t('switcher.seriesFeat1'), t('switcher.seriesFeat2'), t('switcher.seriesFeat3')],
       },
       {
         id: 'favorites',
         num: 6,
-        label: 'Favorites',
-        badge: `${favoritesCount} Saved`,
+        label: t('switcher.favoritesLabel'),
+        badge: t('switcher.favoritesBadge', { count: formatNumber(favoritesCount) }),
         icon: <Heart className="w-6 h-6" />,
-        detail: 'Personalized quick-access portfolio of your preferred stations and high-priority broadcasts.',
-        features: ['Quick Zap', 'Green Key Toggle', 'Custom Sort'],
+        detail: t('switcher.favoritesDetail'),
+        features: [t('switcher.favoritesFeat1'), t('switcher.favoritesFeat2'), t('switcher.favoritesFeat3')],
       },
       {
         id: 'settings',
         num: 7,
-        label: 'Settings',
+        label: t('switcher.settingsLabel'),
         badge:
           sleepTimerRemainingSec && sleepTimerRemainingSec > 0
-            ? `Sleep ${Math.ceil(sleepTimerRemainingSec / 60)}m`
+            ? t('switcher.settingsBadgeSleep', { min: Math.ceil(sleepTimerRemainingSec / 60) })
             : `${playerEngine.toUpperCase()} • ${bufferSec}s`,
         icon: <Settings className="w-6 h-6" />,
-        detail: 'Hardware decoding pipeline, dynamic buffer tuning, LAN Companion QR code, parental PIN lock, and sleep timer.',
-        features: ['Buffer Tuning', 'Parental PIN', 'Sleep Timer'],
+        detail: t('switcher.settingsDetail'),
+        features: [t('switcher.settingsFeat1'), t('switcher.settingsFeat2'), t('switcher.settingsFeat3')],
       },
     ],
-    [channelsCount, favoritesCount, moviesCount, seriesCount, playerEngine, bufferSec, currentChannel, sleepTimerRemainingSec]
+    [channelsCount, favoritesCount, moviesCount, seriesCount, playerEngine, bufferSec, currentChannel, sleepTimerRemainingSec, t, formatNumber]
   );
 
   // Focused card index for 10-foot remote D-Pad navigation
@@ -154,10 +165,10 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
       setFocusedIndex(target);
       setFocusedZone('cards');
       // Focus element for TV spatial navigation accessibility
-      setTimeout(() => {
+      requestAnimationFrame(() => {
         cardRefs.current[target]?.focus();
-        cardRefs.current[target]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      }, 50);
+        cardRefs.current[target]?.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
+      });
     }
   }, [isOpen, activeTab, pages]);
 
@@ -174,6 +185,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
+    const scrollOpt: ScrollIntoViewOptions = { behavior: 'auto', block: 'nearest', inline: 'center' };
     const unsubscribe = globalRemote.subscribe((event: RemoteEvent) => {
       switch (event.action) {
         case 'LEFT':
@@ -181,7 +193,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
             setFocusedIndex((prev) => {
               const next = prev > 0 ? prev - 1 : pages.length - 1;
               cardRefs.current[next]?.focus();
-              cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+              cardRefs.current[next]?.scrollIntoView(scrollOpt);
               return next;
             });
           }
@@ -191,7 +203,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
             setFocusedIndex((prev) => {
               const next = prev < pages.length - 1 ? prev + 1 : 0;
               cardRefs.current[next]?.focus();
-              cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+              cardRefs.current[next]?.scrollIntoView(scrollOpt);
               return next;
             });
           }
@@ -203,7 +215,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
               const next = focusedIndex + cols;
               setFocusedIndex(next);
               cardRefs.current[next]?.focus();
-              cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              cardRefs.current[next]?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
             } else {
               setFocusedZone('actions');
               actionButtonRef.current?.focus();
@@ -214,14 +226,14 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
           if (focusedZone === 'actions') {
             setFocusedZone('cards');
             cardRefs.current[focusedIndex]?.focus();
-            cardRefs.current[focusedIndex]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+            cardRefs.current[focusedIndex]?.scrollIntoView(scrollOpt);
           } else if (focusedZone === 'cards') {
             const cols = getGridCols();
             if (focusedIndex - cols >= 0) {
               const next = focusedIndex - cols;
               setFocusedIndex(next);
               cardRefs.current[next]?.focus();
-              cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              cardRefs.current[next]?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
             }
           }
           break;
@@ -296,7 +308,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
         setFocusedIndex((prev) => {
           const next = prev > 0 ? prev - 1 : pages.length - 1;
           cardRefs.current[next]?.focus();
-          cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+          cardRefs.current[next]?.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
           return next;
         });
       } else if (e.key === 'ArrowRight') {
@@ -305,7 +317,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
         setFocusedIndex((prev) => {
           const next = prev < pages.length - 1 ? prev + 1 : 0;
           cardRefs.current[next]?.focus();
-          cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+          cardRefs.current[next]?.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
           return next;
         });
       } else if (e.key === 'ArrowDown') {
@@ -316,7 +328,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
             const next = focusedIndex + cols;
             setFocusedIndex(next);
             cardRefs.current[next]?.focus();
-            cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            cardRefs.current[next]?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
           } else {
             setFocusedZone('actions');
             actionButtonRef.current?.focus();
@@ -327,14 +339,14 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
         if (focusedZone === 'actions') {
           setFocusedZone('cards');
           cardRefs.current[focusedIndex]?.focus();
-          cardRefs.current[focusedIndex]?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+          cardRefs.current[focusedIndex]?.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
         } else if (focusedZone === 'cards') {
           const cols = getGridCols();
           if (focusedIndex - cols >= 0) {
             const next = focusedIndex - cols;
             setFocusedIndex(next);
             cardRefs.current[next]?.focus();
-            cardRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            cardRefs.current[next]?.scrollIntoView({ behavior: 'auto', block: 'nearest' });
           }
         }
       } else if (e.key === 'Enter') {
@@ -359,7 +371,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-2xl select-none p-3 sm:p-5 lg:p-7 animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 select-none p-3 sm:p-5 lg:p-7 animate-fadeIn"
       onClick={onClose}
     >
       <div
@@ -375,10 +387,10 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
             <div className="min-w-0">
               <div className="flex items-center space-x-2.5">
                 <h2 className="text-lg sm:text-xl font-black text-white tracking-tight truncate">
-                  Quick Page Switcher
+                  {t('switcher.title')}
                 </h2>
                 <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-[var(--tv-accent)] text-black shrink-0 shadow-sm">
-                  Keys 1 – 7
+                  {t('switcher.keysBadge')}
                 </span>
                 {currentChannel && (
                   <span className="hidden md:flex items-center space-x-1.5 text-xs text-zinc-300 bg-white/5 border border-white/15 rounded-full px-3 py-0.5 shrink-0">
@@ -394,9 +406,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
                 )}
               </div>
               <p className="text-xs text-zinc-400 hidden sm:block truncate mt-0.5">
-                Use TV remote D-Pad [<span className="text-white font-bold">◄ ▲ ▼ ►</span>] &amp; [
-                <span className="text-white font-bold">OK</span>], or press remote number keys [
-                <span className="text-white font-bold">1–7</span>] to jump.
+                {t('switcher.subtitle')}
               </p>
             </div>
           </div>
@@ -409,10 +419,10 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
                   onOpenSearch();
                 }}
                 className="tv-focusable hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-zinc-300 hover:text-white text-xs font-semibold border border-white/10 transition-colors"
-                title="Search (Yellow Key)"
+                title={t('switcher.searchTitle')}
               >
                 <Search className="w-3.5 h-3.5 text-amber-400" />
-                <span>Search</span>
+                <span>{t('common.search')}</span>
                 <span className="text-[10px] font-mono text-zinc-500">[Y]</span>
               </button>
             )}
@@ -420,7 +430,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
             <button
               onClick={onClose}
               className="tv-focusable p-2 rounded-2xl bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white transition-all shrink-0"
-              title="Close Switcher (Back / Esc)"
+              title={t('switcher.closeTitle')}
             >
               <X className="w-5 h-5" />
             </button>
@@ -459,10 +469,10 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
                 )}
 
                 {/* Top Row: Remote Key Badge & Status Tag */}
-                <div className="flex items-center justify-between w-full">
-                  <div className="flex items-center space-x-1.5">
+                <div className="flex items-center justify-between w-full gap-1">
+                  <div className="flex items-center space-x-1.5 min-w-0">
                     <span
-                      className={`w-7 h-7 rounded-xl flex items-center justify-center font-mono font-black text-xs transition-colors shadow-sm ${
+                      className={`w-7 h-7 rounded-xl flex items-center justify-center font-mono font-black text-xs transition-colors shadow-sm shrink-0 ${
                         isFocused || isCurrent
                           ? 'bg-[var(--tv-accent)] text-black'
                           : 'bg-white/15 text-white group-hover:bg-[var(--tv-accent)] group-hover:text-black'
@@ -470,18 +480,18 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
                     >
                       {page.num}
                     </span>
-                    <span className="text-[10px] font-mono text-zinc-400 font-bold hidden sm:inline">
-                      Key {page.num}
+                    <span className="text-[10px] font-mono text-zinc-400 font-bold hidden sm:inline truncate">
+                      {t('switcher.keyHint', { num: page.num })}
                     </span>
                   </div>
 
                   {isCurrent ? (
                     <span className="flex items-center space-x-1 text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-[var(--tv-accent)] text-black shrink-0">
                       <span className="w-1.5 h-1.5 rounded-full bg-black animate-pulse" />
-                      <span>Active</span>
+                      <span>{t('common.active')}</span>
                     </span>
                   ) : (
-                    <span className="text-[10px] font-mono text-zinc-500 font-bold group-hover:text-zinc-300">
+                    <span className="text-[10px] font-mono text-zinc-500 font-bold group-hover:text-zinc-300 shrink-0">
                       [{page.num}]
                     </span>
                   )}
@@ -509,14 +519,14 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
                 </div>
 
                 {/* Card Bottom: Key Prompt & Action */}
-                <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[10px] text-zinc-400 font-mono w-full">
-                  <span className="text-zinc-400">Remote: [{page.num}]</span>
+                <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[10px] text-zinc-400 font-mono w-full gap-1">
+                  <span className="text-zinc-400 truncate">{t('switcher.remoteNum', { num: page.num })}</span>
                   <span
-                    className={`font-bold flex items-center space-x-0.5 ${
+                    className={`font-bold flex items-center space-x-0.5 shrink-0 ${
                       isFocused ? 'text-[var(--tv-accent)]' : 'text-zinc-300'
                     }`}
                   >
-                    <span>OK</span>
+                    <span>{t('common.ok')}</span>
                     <ChevronRight className="w-3.5 h-3.5" />
                   </span>
                 </div>
@@ -534,14 +544,14 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
             <div className="min-w-0 space-y-1">
               <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
                 <span className="text-sm font-black text-white tracking-wide uppercase">
-                  Page {activeFocusedPage.num}: {activeFocusedPage.label}
+                  {t('switcher.pageTitle', { num: activeFocusedPage.num, label: activeFocusedPage.label })}
                 </span>
                 <span className="text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-black/60 text-[var(--tv-accent)] border border-[var(--tv-accent-border)]">
                   {activeFocusedPage.badge}
                 </span>
                 {activeTab === activeFocusedPage.id && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                    Currently Open
+                    {t('switcher.currentlyOpen')}
                   </span>
                 )}
               </div>
@@ -572,11 +582,11 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
                   : 'bg-[var(--tv-accent)] text-black shadow-lg shadow-[var(--tv-accent-glow)] hover:brightness-110'
               }`}
             >
-              <span>Launch {activeFocusedPage.label}</span>
+              <span>{t('switcher.launchPage', { label: activeFocusedPage.label })}</span>
               <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-black/20 text-black font-bold">
-                [OK]
+                [{t('common.ok')}]
               </span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         </div>
@@ -585,7 +595,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
         <div className="pt-2 flex flex-wrap items-center justify-between text-xs text-zinc-400 border-t border-white/10 gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">
-              Color Keys:
+              {t('switcher.colorKeys')}
             </span>
             <button
               onClick={() => {
@@ -594,8 +604,8 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
               }}
               className="tv-focusable flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/30 text-[11px] font-medium transition-colors"
             >
-              <span className="w-2 h-2 rounded-full bg-red-500" />
-              <span>Red: TV Guide [3]</span>
+              <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
+              <span>{t('switcher.redKey')}</span>
             </button>
             <button
               onClick={() => {
@@ -604,8 +614,8 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
               }}
               className="tv-focusable flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium transition-colors"
             >
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span>Green: Favorites [6]</span>
+              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+              <span>{t('switcher.greenKey')}</span>
             </button>
             <button
               onClick={() => {
@@ -614,8 +624,8 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
               }}
               className="tv-focusable flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[11px] font-medium transition-colors"
             >
-              <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span>Yellow: Search</span>
+              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+              <span>{t('switcher.yellowKey')}</span>
             </button>
             <button
               onClick={() => {
@@ -624,19 +634,19 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
               }}
               className="tv-focusable flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/30 text-[11px] font-medium transition-colors"
             >
-              <span className="w-2 h-2 rounded-full bg-blue-500" />
-              <span>Blue: Settings [7]</span>
+              <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
+              <span>{t('switcher.blueKey')}</span>
             </button>
           </div>
 
           <div className="flex items-center space-x-2.5 text-[11px] font-mono text-zinc-500">
-            <span>[◄ ►] Navigate</span>
+            <span>{t('switcher.hintNavigate')}</span>
             <span>·</span>
-            <span>[▲ ▼] Actions</span>
+            <span>{t('switcher.hintActions')}</span>
             <span>·</span>
-            <span>[1–7] Direct Jump</span>
+            <span>{t('switcher.hintDirectJump')}</span>
             <span>·</span>
-            <span>[Back / Esc] Exit</span>
+            <span>{t('switcher.hintExit')}</span>
           </div>
         </div>
       </div>

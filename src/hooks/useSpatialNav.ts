@@ -62,7 +62,7 @@ export function useSpatialNav(
         // Scroll element into view
         const el = document.getElementById(nextId);
         if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+          el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
         }
       }
     });

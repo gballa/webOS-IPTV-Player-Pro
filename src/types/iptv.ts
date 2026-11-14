@@ -99,7 +99,21 @@ export type AppTab = 'home' | 'live' | 'epg' | 'vod' | 'series' | 'favorites' | 
 
 export type AppTheme = 'dark' | 'light' | 'oled' | 'soft_dark';
 export type UiDensity = 'comfortable' | 'compact';
+export type HomeLayoutMode = 'easy' | 'classic';
 export type AccentColorId = 'teal' | 'emerald' | 'blue' | 'purple' | 'gold' | 'ruby' | 'pink' | 'coral';
+export type DnsProviderId = 'cloudflare' | 'google' | 'hybrid' | 'quad9' | 'adguard' | 'system' | 'custom';
+export type AntiBlockMode = 'smart' | 'local_proxy' | 'ip_direct' | 'custom_relay';
+export type StreamUserAgentId = 'default' | 'tivimate' | 'vlc' | 'smarters' | 'mag254';
+
+export interface DnsPresetOption {
+  id: DnsProviderId;
+  name: string;
+  badge: string;
+  primaryDns: string;
+  secondaryDns: string;
+  dohEndpoint: string;
+  description: string;
+}
 
 export interface AccentOption {
   id: AccentColorId;
@@ -116,6 +130,7 @@ export interface AppSettings {
   accentColorRgb?: string;
   fontScale: number; // 0.85 to 1.50
   uiDensity: UiDensity; // 'comfortable' or 'compact'
+  homeLayout?: HomeLayoutMode; // 'easy' (default IPTV Smarters style) or 'classic'
   playerEngine: PlayerEngineType; // Default = 'native'
   bufferSizeSec: number;
   aggressiveBufferManagement?: boolean; // Tighter buffer eviction, low latency & memory protection
@@ -130,6 +145,19 @@ export interface AppSettings {
   lanPort: number;
   activeLanguage: string;
   showLivePreview: boolean;
+  // Smart DNS & Network Resolver Settings
+  dnsProvider?: DnsProviderId; // Default = 'cloudflare' (1.1.1.1 / 8.8.8.8)
+  primaryDns?: string;         // e.g. '1.1.1.1', '8.8.8.8', '4.4.4.4'
+  secondaryDns?: string;       // e.g. '1.0.0.1', '8.8.4.4', '8.8.8.8'
+  dohEndpoint?: string;        // Direct-IP DNS-over-HTTPS endpoint
+  dnsEnabled?: boolean;        // Enable App-level Smart DNS & Node.js service DNS override
+  dnsOverHttps?: boolean;      // Use encrypted DoH by direct IP to bypass ISP DNS poisoning
+  dnsStreamProxy?: boolean;    // Route HTTP streams/playlists via local DNS-resolved IP or service proxy
+  antiBlockMode?: AntiBlockMode; // 'smart' (auto failover), 'local_proxy', 'ip_direct', 'custom_relay'
+  customRelayUrl?: string;     // Optional Cloudflare Worker / HTTPS Relay URL (e.g. https://relay.workers.dev/?url=)
+  streamUserAgent?: StreamUserAgentId; // Spoofed STB User-Agent for proxy requests
+  domainReplaceFrom?: string;  // Blocked provider domain (e.g. blocked-line.tv)
+  domainReplaceTo?: string;    // Alternate mirror domain or IP (e.g. backup-line.net)
 }
 
 export interface ReminderItem {

@@ -1,8 +1,10 @@
 import { Channel, AppSettings, PlaylistSource, ReminderItem, AccentOption } from '../types/iptv';
 import { DEFAULT_CHANNELS } from './DefaultChannels';
+import { detectSystemLocale, resolveSupportedLocale } from '../i18n/utils';
 
 const CHANNELS_KEY = 'webos_iptv_channels_v1';
 const PLAYLISTS_KEY = 'webos_iptv_playlists_v1';
+const ONBOARDING_COMPLETED_KEY = 'webos_iptv_onboarding_completed_v1';
 const SETTINGS_KEY = 'webos_iptv_settings_v1';
 const FAVORITES_KEY = 'webos_iptv_favorites_v1';
 const RECENT_KEY = 'webos_iptv_recent_channels_v1';
@@ -71,9 +73,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   fontScale: 1,
   uiDensity: 'comfortable',
+  homeLayout: 'easy',
   playerEngine: 'native', // Default engine is Native HTML5 pipeline
-  bufferSizeSec: 30,
-  aggressiveBufferManagement: false,
+  bufferSizeSec: 20,
+  aggressiveBufferManagement: true,
   autoRecoveryRetries: 3,
   parentalPin: '0000',
   parentalControlActive: false,
@@ -88,6 +91,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accentColor: 'teal',
   accentColorHex: '#00d2ff',
   accentColorRgb: '0, 210, 255',
+  dnsProvider: 'cloudflare',
+  primaryDns: '1.1.1.1',
+  secondaryDns: '8.8.8.8',
+  dohEndpoint: 'https://1.1.1.1/dns-query',
+  dnsEnabled: true,
+  dnsOverHttps: true,
+  dnsStreamProxy: false,
+  antiBlockMode: 'smart',
+  customRelayUrl: '',
+  streamUserAgent: 'tivimate',
+  domainReplaceFrom: '',
+  domainReplaceTo: '',
 };
 
 export class StorageService {
@@ -108,8 +123,8 @@ export class StorageService {
 
   static saveChannels(channels: Channel[]) {
     try {
-      // Keep only up to 5,000 channels in primary memory store to stay within webOS bounds
-      const bounded = channels.slice(0, 5000);
+      // Keep only up to 2,500 channels in synchronous localStorage snapshot (full 100K+ catalog lives in IndexedDB)
+      const bounded = channels.slice(0, 2500);
       localStorage.setItem(CHANNELS_KEY, JSON.stringify(bounded));
     } catch (e) {
       console.warn('Storage quota exceeded, pruning channels', e);
@@ -146,11 +161,31 @@ export class StorageService {
   static getSettings(): AppSettings {
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
-      if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            ...DEFAULT_SETTINGS,
+            ...parsed,
+            activeLanguage: parsed.activeLanguage
+              ? resolveSupportedLocale(parsed.activeLanguage)
+              : detectSystemLocale(),
+            lockedCategories: Array.isArray(parsed.lockedCategories)
+              ? parsed.lockedCategories.filter((c: unknown): c is string => typeof c === 'string')
+              : DEFAULT_SETTINGS.lockedCategories,
+            lockedVodGenres: Array.isArray(parsed.lockedVodGenres)
+              ? parsed.lockedVodGenres.filter((g: unknown): g is string => typeof g === 'string')
+              : DEFAULT_SETTINGS.lockedVodGenres,
+          };
+        }
+      }
     } catch {
       // ignore
     }
-    return DEFAULT_SETTINGS;
+    return {
+      ...DEFAULT_SETTINGS,
+      activeLanguage: detectSystemLocale(),
+    };
   }
 
   static saveSettings(settings: AppSettings) {
@@ -232,6 +267,40 @@ export class StorageService {
     const list = this.getReminders().filter(r => r.id !== id);
     try {
       localStorage.setItem(REMINDERS_KEY, JSON.stringify(list));
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Returns true once the user has completed or skipped first-run playlist setup,
+   * or already has a non-default playlist stored locally.
+   */
+  static isOnboardingCompleted(): boolean {
+    try {
+      if (localStorage.getItem(ONBOARDING_COMPLETED_KEY) === 'true') {
+        return true;
+      }
+      const raw = localStorage.getItem(PLAYLISTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.some((p: PlaylistSource) => p && p.id !== 'default-curated')) {
+          return true;
+        }
+      }
+    } catch {
+      // ignore storage errors on restricted origins
+    }
+    return false;
+  }
+
+  static setOnboardingCompleted(completed = true): void {
+    try {
+      if (completed) {
+        localStorage.setItem(ONBOARDING_COMPLETED_KEY, 'true');
+      } else {
+        localStorage.removeItem(ONBOARDING_COMPLETED_KEY);
+      }
     } catch {
       // ignore
     }
