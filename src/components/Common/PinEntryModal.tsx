@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Lock, Unlock, X, ShieldAlert, Check, Delete, RotateCcw } from 'lucide-react';
+import { Lock, X, ShieldAlert, Delete, RotateCcw } from 'lucide-react';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { useTranslation } from '../../i18n';
 

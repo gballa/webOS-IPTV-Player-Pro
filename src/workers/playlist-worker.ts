@@ -18,6 +18,42 @@ function extractYear(title: string): string | null {
   return match ? match[1] : null;
 }
 
+function assignWorkerHeader(target: any, key: string, val: string): any {
+  const k = (key || '').trim();
+  const v = (val || '').trim();
+  if (!k || !v) return target;
+  const next = target || {};
+  const low = k.toLowerCase();
+  if (low === 'user-agent' || low === 'user_agent' || low === 'http-user-agent') next.userAgent = v;
+  else if (low === 'referer' || low === 'referrer' || low === 'http-referrer' || low === 'http-referer') next.referer = v;
+  else if (low === 'origin' || low === 'http-origin') next.origin = v;
+  else if (low === 'cookie' || low === 'http-cookie') next.cookie = v;
+  else if (low === 'x-forwarded-for' || low === 'http-x-forwarded-for') next.xForwardedFor = v;
+  else {
+    if (!next.customHeaders) next.customHeaders = {};
+    next.customHeaders[k] = v;
+  }
+  return next;
+}
+
+function parseWorkerHeaderQuery(qStr: string, existing: any): any {
+  let target = existing;
+  const pairs = qStr.split('&');
+  for (let p = 0; p < pairs.length; p++) {
+    const eq = pairs[p].indexOf('=');
+    if (eq === -1) continue;
+    const rk = pairs[p].slice(0, eq).trim();
+    let rv = pairs[p].slice(eq + 1).trim();
+    try {
+      if (rv.includes('%')) rv = decodeURIComponent(rv);
+    } catch {
+      // keep raw
+    }
+    target = assignWorkerHeader(target, rk, rv);
+  }
+  return target;
+}
+
 self.onmessage = function (e: MessageEvent) {
   const { content } = e.data || {};
   if (!content) {
@@ -32,6 +68,7 @@ self.onmessage = function (e: MessageEvent) {
   const groupsSet = new Set<string>();
 
   let currentExtinf: string | null = null;
+  let currentHeaders: any = null;
   let chNo = 1;
   const totalLines = lines.length;
   const startTime = Date.now();
@@ -39,11 +76,29 @@ self.onmessage = function (e: MessageEvent) {
   for (let i = 0; i < totalLines; i++) {
     const line = lines[i].trim();
     if (!line) continue;
+    const upperLine = line.toUpperCase();
 
     if (line.startsWith('#EXTINF:')) {
       currentExtinf = line;
+      currentHeaders = null;
+    } else if (upperLine.startsWith('#EXTVLCOPT:')) {
+      const rest = line.slice(11).trim();
+      const eq = rest.indexOf('=');
+      if (eq !== -1) {
+        currentHeaders = assignWorkerHeader(currentHeaders, rest.slice(0, eq), rest.slice(eq + 1));
+      }
+    } else if (upperLine.startsWith('#KODIPROP:')) {
+      const rest = line.slice(10).trim();
+      if (rest.toLowerCase().startsWith('inputstream.adaptive.stream_headers=')) {
+        currentHeaders = parseWorkerHeaderQuery(rest.slice(36), currentHeaders);
+      }
     } else if (!line.startsWith('#') && currentExtinf) {
-      const streamUrl = line;
+      const pipeIdx = line.indexOf('|');
+      const streamUrl = pipeIdx !== -1 ? line.slice(0, pipeIdx).trim() : line;
+      let itemHeaders = currentHeaders ? { ...currentHeaders } : null;
+      if (pipeIdx !== -1) {
+        itemHeaders = parseWorkerHeaderQuery(line.slice(pipeIdx + 1).trim(), itemHeaders);
+      }
       const commaIdx = currentExtinf.indexOf(',');
       const rawTitle = commaIdx !== -1 ? currentExtinf.substring(commaIdx + 1).trim() : 'Channel ' + chNo;
 
@@ -96,6 +151,7 @@ self.onmessage = function (e: MessageEvent) {
             backdrop: tvgLogo || undefined,
             genre: groupTitle,
             streamUrl,
+            streamHeaders: itemHeaders || undefined,
             year: extractYear(cleanTitle) || '2024',
             rating: 8.5,
             seasons: [],
@@ -115,6 +171,7 @@ self.onmessage = function (e: MessageEvent) {
             episodeNumber: episodeNum,
             title: cleanTitle,
             streamUrl,
+            streamHeaders: itemHeaders || undefined,
             duration: 2700,
           });
           season.episodes.sort((a: any, b: any) => a.episodeNumber - b.episodeNumber);
@@ -140,6 +197,7 @@ self.onmessage = function (e: MessageEvent) {
             backdrop: tvgLogo || undefined,
             genre: groupTitle,
             streamUrl,
+            streamHeaders: itemHeaders || undefined,
             year: extractYear(cleanTitle) || '2024',
             rating: 8.2,
             duration: 7200,
@@ -174,6 +232,7 @@ self.onmessage = function (e: MessageEvent) {
             logo: tvgLogo || undefined,
             group: groupTitle.trim(),
             streamUrl: streamUrl.trim(),
+            streamHeaders: itemHeaders || undefined,
             epgId: tvgId || undefined,
             catchupDays: catchupDays ? parseInt(catchupDays, 10) : undefined,
             resolution,
@@ -190,6 +249,7 @@ self.onmessage = function (e: MessageEvent) {
 
       chNo++;
       currentExtinf = null;
+      currentHeaders = null;
 
       if (chNo % 2000 === 0) {
         const elapsed = Math.max(0.1, (Date.now() - startTime) / 1000);

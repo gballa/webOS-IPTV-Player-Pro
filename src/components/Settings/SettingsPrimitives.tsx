@@ -261,25 +261,54 @@ export function SettingSegmented<T extends string | number>({
                   : 'bg-[#1b2030] border-white/10 text-white hover:bg-white/10'
               }`}
             >
-              <div className="flex items-center justify-between w-full min-w-0 gap-2">
-                <div className="flex items-center space-x-2 min-w-0 flex-1 truncate">
-                  {Icon && <Icon className={`w-5 h-5 shrink-0 ${isSelected ? 'text-black' : 'text-[var(--tv-accent)]'}`} />}
-                  <span className={`text-base font-black truncate ${isSelected ? 'text-black' : 'text-white'}`}>
+              {columns && columns >= 3 ? (
+                <>
+                  <div className="flex items-center justify-between w-full min-w-0 gap-1.5 mb-1">
+                    {Icon ? (
+                      <Icon className={`w-4 h-4 shrink-0 ${isSelected ? 'text-black' : 'text-[var(--tv-accent)]'}`} />
+                    ) : (
+                      <span />
+                    )}
+                    {opt.badge && (
+                      <span className={`text-[0.68rem] font-black uppercase px-2 py-0.5 rounded truncate ${
+                        isSelected ? 'bg-black/20 text-black' : 'bg-white/10 text-zinc-300'
+                      }`}>
+                        {opt.badge}
+                      </span>
+                    )}
+                  </div>
+                  <div className={`text-sm sm:text-base font-black truncate w-full ${isSelected ? 'text-black' : 'text-white'}`}>
                     {opt.label}
-                  </span>
-                </div>
-                {opt.badge && (
-                  <span className={`text-xs font-black uppercase px-2 py-0.5 rounded shrink-0 ${
-                    isSelected ? 'bg-black/20 text-black' : 'bg-white/10 text-zinc-300'
-                  }`}>
-                    {opt.badge}
-                  </span>
-                )}
-              </div>
-              {opt.desc && (
-                <p className={`text-xs sm:text-sm mt-1 truncate ${isSelected ? 'text-black/85' : 'text-zinc-300'}`}>
-                  {opt.desc}
-                </p>
+                  </div>
+                  {opt.desc && (
+                    <p className={`text-xs mt-0.5 truncate w-full ${isSelected ? 'text-black/80' : 'text-zinc-400'}`}>
+                      {opt.desc}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between w-full min-w-0 gap-2">
+                    <div className="flex items-center space-x-2 min-w-0 flex-1 truncate">
+                      {Icon && <Icon className={`w-5 h-5 shrink-0 ${isSelected ? 'text-black' : 'text-[var(--tv-accent)]'}`} />}
+                      <span className={`text-base font-black truncate ${isSelected ? 'text-black' : 'text-white'}`}>
+                        {opt.label}
+                      </span>
+                    </div>
+                    {opt.badge && (
+                      <span className={`text-xs font-black uppercase px-2 py-0.5 rounded shrink-0 ${
+                        isSelected ? 'bg-black/20 text-black' : 'bg-white/10 text-zinc-300'
+                      }`}>
+                        {opt.badge}
+                      </span>
+                    )}
+                  </div>
+                  {opt.desc && (
+                    <p className={`text-xs sm:text-sm mt-1 truncate ${isSelected ? 'text-black/85' : 'text-zinc-300'}`}>
+                      {opt.desc}
+                    </p>
+                  )}
+                </>
               )}
             </button>
           );
@@ -402,6 +431,56 @@ export const SettingInput: React.FC<SettingInputProps> = ({
         {...rest}
       />
       {helper && <p className="text-xs sm:text-sm text-zinc-300 font-medium truncate">{helper}</p>}
+    </div>
+  );
+};
+
+export interface SettingRowInputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  step?: number;
+  label: string;
+  icon?: LucideIcon | React.ComponentType<{ className?: string }>;
+  helper?: string;
+  rightSlot?: React.ReactNode;
+  dataTvPrimaryFocus?: boolean;
+}
+
+/**
+ * Single-column 10-foot row input (`[Step + Icon + Label | Input + RightSlot]`)
+ * designed so D-pad UP/DOWN traverses smoothly one field at a time.
+ */
+export const SettingRowInput: React.FC<SettingRowInputProps> = ({
+  step,
+  label,
+  icon: Icon,
+  helper,
+  rightSlot,
+  dataTvPrimaryFocus,
+  className = '',
+  ...rest
+}) => {
+  const cleanLabel = step !== undefined ? label.replace(/^\d+\.\s*/, '') : label;
+  return (
+    <div className="space-y-1 w-full min-w-0">
+      <div className="rounded-2xl bg-[#0b0e17] border border-white/15 focus-within:border-[var(--tv-accent)] flex flex-col sm:flex-row sm:items-center overflow-hidden transition-colors">
+        <div className="sm:w-56 md:w-64 px-4 py-2.5 sm:py-3.5 flex items-center space-x-2.5 border-b sm:border-b-0 sm:border-r border-white/10 bg-white/[0.025] shrink-0">
+          {step !== undefined && (
+            <span className="w-6 h-6 rounded-full bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] text-[var(--tv-accent)] text-xs font-mono font-black flex items-center justify-center shrink-0">
+              {step}
+            </span>
+          )}
+          {Icon && <Icon className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />}
+          <span className="text-sm font-bold text-zinc-200 truncate">{cleanLabel}</span>
+        </div>
+        <div className="flex-1 min-w-0 flex items-center pr-2">
+          <input
+            data-tv-primary-focus={dataTvPrimaryFocus ? 'true' : undefined}
+            className={`tv-focusable w-full min-h-[3.25rem] bg-transparent px-4 py-2.5 text-base font-semibold text-white placeholder-zinc-500 focus:outline-none ${className}`}
+            {...rest}
+          />
+          {rightSlot && <div className="shrink-0 pl-1.5">{rightSlot}</div>}
+        </div>
+      </div>
+      {helper && <p className="text-xs text-zinc-400 font-medium pl-2 truncate">{helper}</p>}
     </div>
   );
 };

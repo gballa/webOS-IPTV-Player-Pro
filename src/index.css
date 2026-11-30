@@ -227,10 +227,10 @@ body {
 }
 
 /* Zero-Latency, Zero-Blur High-Contrast Focus Rings (Instant 60fps on webOS GPUs) */
-.tv-focusable,
-input:not([type="hidden"]):not([type="file"]),
-textarea,
-select {
+.tv-focusable:not(.absolute):not(.fixed):not(.sticky),
+input:not([type="hidden"]):not([type="file"]):not(.absolute):not(.fixed),
+textarea:not(.absolute):not(.fixed),
+select:not(.absolute):not(.fixed) {
   outline: none;
   position: relative;
 }
@@ -244,26 +244,79 @@ textarea:focus,
 select.is-focused,
 select:focus {
   outline: none !important;
-  border-color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.92) !important;
   box-shadow:
-    0 0 0 4px var(--tv-accent),
-    0 0 0 8px rgba(255, 255, 255, 0.35) !important;
+    0 0 0 2.5px var(--tv-accent),
+    0 8px 24px rgba(0, 0, 0, 0.5),
+    0 0 18px var(--tv-accent-glow) !important;
   z-index: 40;
 }
 
 .tv-card-focus {
   outline: none;
   position: relative;
+  transition: transform 140ms ease-out, box-shadow 140ms ease-out, border-color 140ms ease-out;
+  will-change: transform;
 }
 
 .tv-card-focus.is-focused,
 .tv-card-focus:focus,
 .tv-card-focus:hover {
   outline: none !important;
-  border-color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.96) !important;
   box-shadow:
-    0 0 0 4px var(--tv-accent),
-    0 0 0 8px rgba(255, 255, 255, 0.35) !important;
+    0 0 0 3px var(--tv-accent),
+    0 16px 36px rgba(0, 0, 0, 0.55),
+    0 0 28px var(--tv-accent-glow) !important;
+  transform: translateY(-2px);
+  z-index: 45;
+}
+
+/* Modern Apple TV+ / webOS 24 Streaming Player HUD Controls (Zero Blur, Crisp Invert Focus) */
+.player-hud .player-pill-btn {
+  background-color: rgba(13, 18, 30, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.94);
+  transition: transform 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out;
+  will-change: transform;
+}
+
+.player-hud .player-pill-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.player-hud .player-pill-btn.is-focused,
+.player-hud .player-pill-btn:focus {
+  outline: none !important;
+  background-color: #ffffff !important;
+  color: #090d16 !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 3px var(--tv-accent), 0 10px 26px rgba(0, 0, 0, 0.65) !important;
+  transform: scale(1.06);
+  z-index: 45;
+}
+
+.player-hud .player-primary-btn {
+  background-color: #ffffff;
+  color: #090d16;
+  border: 1px solid #ffffff;
+  transition: transform 120ms ease-out, box-shadow 120ms ease-out;
+  will-change: transform;
+}
+
+.player-hud .player-primary-btn:hover {
+  transform: scale(1.05);
+}
+
+.player-hud .player-primary-btn.is-focused,
+.player-hud .player-primary-btn:focus {
+  outline: none !important;
+  background-color: #ffffff !important;
+  color: #090d16 !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 3.5px var(--tv-accent), 0 12px 28px rgba(0, 0, 0, 0.7) !important;
+  transform: scale(1.08);
   z-index: 45;
 }
 
@@ -412,49 +465,21 @@ video::-webkit-media-controls {
 
 @keyframes tvPulseHalo {
   0%, 100% {
-    transform: scale(0.96);
-    opacity: 0.35;
+    transform: scale(0.985);
+    opacity: 0.32;
   }
   50% {
-    transform: scale(1.06);
+    transform: scale(1.035);
     opacity: 0.85;
   }
 }
 
-@keyframes tvBarWave {
-  0%, 100% {
-    transform: scaleY(0.45);
-    opacity: 0.65;
-  }
-  50% {
-    transform: scaleY(1);
-    opacity: 1;
-  }
-}
-
-.tv-loader-orbit-cw {
-  animation: tvOrbitSpin 1.05s linear infinite;
-  will-change: transform;
-}
-
-.tv-loader-orbit-ccw {
-  animation: tvOrbitReverse 1.55s linear infinite;
-  will-change: transform;
-}
-
 .tv-loader-beam {
-  animation: tvBeamSweep 1s ease-in-out infinite;
+  animation: tvBeamSweep 1.25s ease-in-out infinite;
   will-change: transform;
 }
 
 .tv-loader-pulse {
-  animation: tvPulseHalo 1.8s ease-in-out infinite;
-  will-change: transform, opacity;
-}
-
-.tv-loader-bar {
-  height: 100%;
-  transform-origin: bottom;
-  animation: tvBarWave 0.85s ease-in-out infinite;
+  animation: tvPulseHalo 2.2s ease-in-out infinite;
   will-change: transform, opacity;
 }

@@ -1,35 +1,31 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Channel, Program, VodItem, AppTab, AppSettings, PlaylistSource } from '../../types/iptv';
 import {
-  Tv,
-  Calendar,
-  Film,
-  Clapperboard,
-  Search,
-  Settings,
-  Heart,
-  Clock,
   Play,
   Radio,
   ChevronRight,
-  ChevronLeft,
   Gauge,
-  QrCode,
-  ArrowRight,
   Hash,
   Moon,
-  Volume2,
-  VolumeX,
   X,
   Sparkles,
   Check,
   Flame,
-  Info,
   User,
   RefreshCw,
-  ListPlus,
 } from 'lucide-react';
-import { LanCompanionService } from '../../services/LanCompanionService';
+import {
+  TvLiveIcon,
+  TvGuideIcon,
+  TvMoviesIcon,
+  TvSeriesIcon,
+  TvSettingsIcon,
+  TvPlaylistsIcon,
+  TvFavoritesIcon,
+  TvSearchIcon,
+  TvQrIcon,
+} from '../Common/TvAppIcons';
+import { MobileCompanionCard } from '../Common/MobileCompanionCard';
 import { useTranslation } from '../../i18n';
 
 interface HomeScreenProps {
@@ -88,8 +84,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   const [jumpInput, setJumpInput] = useState('');
   const [isSleepModalOpen, setIsSleepModalOpen] = useState(false);
   const [isLanModalOpen, setIsLanModalOpen] = useState(false);
-  const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
-  const [isCopiedLanUrl, setIsCopiedLanUrl] = useState(false);
 
   // Refresh feedback state
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -107,18 +101,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     const timer = setInterval(updateDateTime, 15000);
     return () => clearInterval(timer);
   }, [locale, formatDate, formatTime]);
-
-  // Pre-generate QR code for LAN Companion modal
-  const companionUrl = useMemo(
-    () => LanCompanionService.getCompanionBaseUrl(settings.lanPort || 8080),
-    [settings.lanPort]
-  );
-
-  useEffect(() => {
-    if (isLanModalOpen && !qrCodeDataUrl) {
-      LanCompanionService.generateQrCode(companionUrl).then(setQrCodeDataUrl);
-    }
-  }, [isLanModalOpen, companionUrl, qrCodeDataUrl]);
 
   const handleRefresh = useCallback(async () => {
     if (isRefreshing) return;
@@ -141,13 +123,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
   const now = Date.now();
 
-  // Lightweight counts used in Easy & Classic modes
+  // Exact catalog counts (never substitute fake counts when a playlist is Live-TV-only)
   const movieCount = useMemo(
-    () => vodItems.filter((v) => v.type === 'movie').length || 18,
+    () => vodItems.filter((v) => v.type === 'movie').length,
     [vodItems]
   );
   const seriesCount = useMemo(
-    () => vodItems.filter((v) => v.type === 'series').length || 12,
+    () => vodItems.filter((v) => v.type === 'series').length,
     [vodItems]
   );
   const activePlaylist = useMemo(
@@ -320,11 +302,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
   const continueWatchingItems = useMemo(() => {
     if (isEasyLayout || vodItems.length === 0) return [];
-    return [
-      { ...vodItems[0], progressPercent: 68, timeLeft: t('home.sleepLeft', { time: '42m' }) },
-      { ...(vodItems[1] || vodItems[0]), progressPercent: 35, timeLeft: t('home.sleepLeft', { time: '1h 14m' }) },
-      { ...(vodItems[2] || vodItems[0]), progressPercent: 88, timeLeft: t('home.sleepLeft', { time: '12m' }) },
-    ].slice(0, Math.min(3, vodItems.length));
+    return vodItems
+      .filter((v) => (v.watchProgressSec || 0) > 0)
+      .slice(0, 3)
+      .map((v) => {
+        const dur = v.duration && v.duration > 0 ? v.duration : 5400;
+        const prog = Math.min(99, Math.max(5, Math.round(((v.watchProgressSec || 0) / dur) * 100)));
+        const remMin = Math.max(1, Math.round(Math.max(60, dur - (v.watchProgressSec || 0)) / 60));
+        return {
+          ...v,
+          progressPercent: prog,
+          timeLeft: t('home.sleepLeft', { time: `${remMin}m` }),
+        };
+      });
   }, [vodItems, isEasyLayout, t]);
 
   const primeTimeHighlights = useMemo(() => {
@@ -389,6 +379,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
            Asymmetric 5-card hero grid, clean top utility header, and status bar
            ===================================================================== */
         <div className="flex-1 flex flex-col justify-between p-4 sm:p-5 lg:p-6 select-none smarters-bg-canvas relative overflow-hidden h-full">
+          {/* Subtle Non-Invasive Top 2px Refresh Sweep Hairline */}
+          {isRefreshing && (
+            <div className="absolute inset-x-0 top-0 h-[2px] bg-white/[0.05] overflow-hidden z-20 pointer-events-none">
+              <div
+                className="tv-loader-beam h-full w-1/3"
+                style={{
+                  background:
+                    'linear-gradient(90deg, transparent 0%, var(--tv-accent, #00d2ff) 50%, transparent 100%)',
+                }}
+              />
+            </div>
+          )}
+
           {/* Lightweight Zero-Blur Geometric Background Accents (Chromium 53 Safe) */}
           <div className="smarters-geo-tile w-96 h-96 -top-24 -left-20 opacity-25" />
           <div className="smarters-geo-tile w-[30rem] h-[30rem] -bottom-32 -right-24 opacity-15" />
@@ -444,7 +447,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 className="tv-focusable w-11 h-11 rounded-full bg-[#131722] border border-white/15 hover:border-white/40 flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer transition-colors shadow-sm"
                 title={t('home.headerSearchTooltip')}
               >
-                <Search className="w-5 h-5 stroke-[2.25]" />
+                <TvSearchIcon className="w-5 h-5" />
               </button>
 
               {/* Circular Profile Icon Button (Routes to Settings -> Sources/Playlists) */}
@@ -498,40 +501,42 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
           {/* CENTER 5-CARD ASYMMETRIC HERO GRID */}
           <section
             aria-label={t('home.cardLiveTitle')}
-            className="relative z-10 flex-1 grid grid-cols-1 md:grid-cols-[1.08fr_1fr_1fr] md:grid-rows-[1.85fr_1fr] gap-3.5 lg:gap-5 my-2.5 sm:my-3 lg:my-4 items-stretch min-h-0 overflow-hidden"
+            className="relative z-10 flex-1 grid grid-cols-1 md:grid-cols-[1.08fr_1fr_1fr] md:grid-rows-[1.85fr_1fr] gap-4 lg:gap-5 my-2.5 sm:my-3 lg:my-4 p-2 items-stretch min-h-0 overflow-visible"
           >
             {/* CARD 1: LIVE TV (Left column, spanning 2 rows, tall hero card) */}
             <button
               type="button"
               data-tv-autofocus="true"
               onClick={() => onNavigateTab('live')}
-              className="tv-card-focus md:row-span-2 rounded-3xl p-5 lg:p-8 flex flex-col justify-between relative overflow-hidden border border-white/20 text-left cursor-pointer shadow-xl transition-colors duration-75 min-h-0"
+              className="tv-card-focus md:row-span-2 rounded-3xl p-5 lg:p-7 flex flex-col justify-between relative overflow-hidden border border-white/15 text-left cursor-pointer shadow-xl min-h-0"
               style={{
                 background: 'linear-gradient(145deg, #43c6a8 0%, #3b82f6 52%, #3141c9 100%)',
               }}
             >
               {/* Subtle background TV watermark */}
               <div className="absolute -top-6 -right-6 opacity-10 pointer-events-none">
-                <Tv className="w-56 h-56 text-white" />
+                <TvLiveIcon className="w-56 h-56 text-white" />
+              </div>
+
+              {/* Top Count Pill */}
+              <div className="relative z-10 flex items-center justify-between">
+                <span className="px-3 py-1 rounded-full bg-black/30 border border-white/20 text-xs font-bold text-white uppercase tracking-wider shrink-0">
+                  {t('home.cardLiveSubtitle', { count: formatNumber(channels.length) })}
+                </span>
               </div>
 
               {/* Centered Large TV Icon */}
-              <div className="flex-1 flex flex-col items-center justify-center py-4 lg:py-6">
-                <div className="w-20 h-20 lg:w-28 lg:h-28 rounded-3xl bg-black/20 border border-white/25 flex items-center justify-center shadow-inner">
-                  <Tv className="w-12 h-12 lg:w-16 lg:h-16 text-white stroke-[2]" />
+              <div className="flex-1 flex flex-col items-center justify-center py-3 lg:py-5">
+                <div className="w-20 h-20 lg:w-28 lg:h-28 rounded-3xl bg-white/15 border border-white/25 flex items-center justify-center shadow-inner">
+                  <TvLiveIcon className="w-12 h-12 lg:w-16 lg:h-16 text-white" />
                 </div>
               </div>
 
               {/* Bottom Information */}
               <div className="relative z-10 space-y-1.5 min-w-0">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight leading-none truncate min-w-0">
-                    {t('home.cardLiveTitle')}
-                  </h2>
-                  <span className="px-2.5 py-1 lg:px-3 rounded-full bg-black/35 border border-white/20 text-xs font-bold text-white uppercase tracking-wider shrink-0">
-                    {t('home.cardLiveSubtitle', { count: formatNumber(channels.length) })}
-                  </span>
-                </div>
+                <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight leading-none truncate min-w-0">
+                  {t('home.cardLiveTitle')}
+                </h2>
                 <p className="text-xs lg:text-sm font-semibold text-white/90 truncate min-w-0 line-clamp-1">
                   {featuredLiveChannel
                     ? `${t('home.playingNow')}: #${featuredLiveChannel.num} ${featuredLiveChannel.name}`
@@ -544,18 +549,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             <button
               type="button"
               onClick={() => onNavigateTab('vod')}
-              className="tv-card-focus rounded-3xl p-5 lg:p-6 flex flex-col justify-between relative overflow-hidden border border-white/20 text-left cursor-pointer shadow-xl transition-colors duration-75"
+              className="tv-card-focus rounded-3xl p-5 lg:p-6 flex flex-col justify-between relative overflow-hidden border border-white/15 text-left cursor-pointer shadow-xl"
               style={{
                 background: 'linear-gradient(135deg, #ec3b65 0%, #f17238 55%, #f59e0b 100%)',
               }}
             >
               <div className="absolute -top-4 -right-4 opacity-10 pointer-events-none">
-                <Film className="w-40 h-40 text-white" />
+                <TvMoviesIcon className="w-40 h-40 text-white" />
               </div>
 
               <div className="flex-1 flex flex-col items-center justify-center py-4">
-                <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-2xl bg-black/20 border border-white/25 flex items-center justify-center shadow-inner">
-                  <Film className="w-9 h-9 lg:w-11 lg:h-11 text-white stroke-[2]" />
+                <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shadow-inner">
+                  <TvMoviesIcon className="w-9 h-9 lg:w-11 lg:h-11 text-white" />
                 </div>
               </div>
 
@@ -578,18 +583,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             <button
               type="button"
               onClick={() => onNavigateTab('series')}
-              className="tv-card-focus rounded-3xl p-5 lg:p-6 flex flex-col justify-between relative overflow-hidden border border-white/20 text-left cursor-pointer shadow-xl transition-colors duration-75 min-h-0"
+              className="tv-card-focus rounded-3xl p-5 lg:p-6 flex flex-col justify-between relative overflow-hidden border border-white/15 text-left cursor-pointer shadow-xl min-h-0"
               style={{
                 background: 'linear-gradient(135deg, #9333ea 0%, #6366f1 55%, #60a5fa 100%)',
               }}
             >
               <div className="absolute -top-4 -right-4 opacity-10 pointer-events-none">
-                <Clapperboard className="w-40 h-40 text-white" />
+                <TvSeriesIcon className="w-40 h-40 text-white" />
               </div>
 
               <div className="flex-1 flex flex-col items-center justify-center py-4">
-                <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-2xl bg-black/20 border border-white/25 flex items-center justify-center shadow-inner">
-                  <Clapperboard className="w-9 h-9 lg:w-11 lg:h-11 text-white stroke-[2]" />
+                <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shadow-inner">
+                  <TvSeriesIcon className="w-9 h-9 lg:w-11 lg:h-11 text-white" />
                 </div>
               </div>
 
@@ -612,13 +617,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             <button
               type="button"
               onClick={() => onNavigateTab('settings')}
-              className="tv-card-focus rounded-2xl px-5 lg:px-6 py-3.5 lg:py-4 flex items-center space-x-4 border border-white/20 text-left cursor-pointer shadow-lg transition-colors duration-75 min-h-0"
+              className="tv-card-focus rounded-2xl px-5 lg:px-6 py-3.5 lg:py-4 flex items-center space-x-4 border border-white/15 text-left cursor-pointer shadow-lg min-h-0"
               style={{
                 background: 'linear-gradient(90deg, #457968 0%, #639681 100%)',
               }}
             >
-              <div className="w-11 h-11 lg:w-13 lg:h-13 rounded-xl bg-black/25 border border-white/25 flex items-center justify-center shrink-0">
-                <Settings className="w-6 h-6 lg:w-7 lg:h-7 text-white stroke-[2.25]" />
+              <div className="w-11 h-11 lg:w-13 lg:h-13 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                <TvSettingsIcon className="w-6 h-6 lg:w-7 lg:h-7 text-white" />
               </div>
               <div className="min-w-0 flex-1">
                 <h3 className="text-lg sm:text-xl lg:text-2xl font-black text-white tracking-tight leading-none truncate min-w-0">
@@ -640,13 +645,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                   onNavigateTab('settings');
                 }
               }}
-              className="tv-card-focus rounded-2xl px-5 lg:px-6 py-3.5 lg:py-4 flex items-center space-x-4 border border-white/20 text-left cursor-pointer shadow-lg transition-colors duration-75 min-h-0"
+              className="tv-card-focus rounded-2xl px-5 lg:px-6 py-3.5 lg:py-4 flex items-center space-x-4 border border-white/15 text-left cursor-pointer shadow-lg min-h-0"
               style={{
                 background: 'linear-gradient(90deg, #457968 0%, #639681 100%)',
               }}
             >
-              <div className="w-11 h-11 lg:w-13 lg:h-13 rounded-xl bg-black/25 border border-white/25 flex items-center justify-center shrink-0">
-                <ListPlus className="w-6 h-6 lg:w-7 lg:h-7 text-white stroke-[2.25]" />
+              <div className="w-11 h-11 lg:w-13 lg:h-13 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                <TvPlaylistsIcon className="w-6 h-6 lg:w-7 lg:h-7 text-white" />
               </div>
               <div className="min-w-0 flex-1">
                 <h3 className="text-lg sm:text-xl lg:text-2xl font-black text-white tracking-tight leading-none truncate min-w-0">
@@ -705,7 +710,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 className="tv-focusable px-3 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-[#131722] border border-white/10 hover:border-white/30 text-xs font-semibold text-zinc-300 flex items-center space-x-1.5 cursor-pointer shadow-sm transition-colors shrink-0"
                 title={t('home.lanModalTitle')}
               >
-                <QrCode className="w-3.5 h-3.5 text-[var(--tv-accent)] shrink-0" />
+                <TvQrIcon className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
                 <span className="truncate">{t('home.lanSetupLabel', { port: settings.lanPort || 8080 })}</span>
               </button>
 
@@ -733,7 +738,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                   boxShadow: '0 4px 16px var(--tv-accent-glow)',
                 }}
               >
-                <Tv className="w-5 h-5 sm:w-6 sm:h-6 text-black" />
+                <TvLiveIcon className="w-5 h-5 sm:w-6 sm:h-6 text-black" />
               </div>
               <div>
                 <div className="flex items-center space-x-2 text-xs text-[var(--tv-text-secondary)] font-medium">
@@ -786,7 +791,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 label: t('home.cardLiveTitle'),
                 count: t('home.cardLiveSubtitle', { count: formatNumber(channels.length) }),
                 desc: t('home.classicLiveDesc'),
-                icon: <Tv className="w-5 h-5 text-[var(--tv-accent)]" />,
+                icon: <TvLiveIcon className="w-5 h-5 text-[var(--tv-accent)]" />,
                 action: () => onNavigateTab('live'),
               },
               {
@@ -794,7 +799,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 label: t('switcher.epgLabel'),
                 count: t('switcher.epgBadge'),
                 desc: t('home.classicEpgDesc'),
-                icon: <Calendar className="w-5 h-5 text-[var(--tv-accent)]" />,
+                icon: <TvGuideIcon className="w-5 h-5 text-[var(--tv-accent)]" />,
                 action: () => onNavigateTab('epg'),
               },
               {
@@ -802,7 +807,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 label: t('home.cardMoviesTitle'),
                 count: t('home.cardMoviesSubtitle', { count: formatNumber(movieCount) }),
                 desc: t('home.classicVodDesc'),
-                icon: <Film className="w-5 h-5 text-[var(--tv-accent)]" />,
+                icon: <TvMoviesIcon className="w-5 h-5 text-[var(--tv-accent)]" />,
                 action: () => onNavigateTab('vod'),
               },
               {
@@ -810,7 +815,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 label: t('home.cardSeriesTitle'),
                 count: t('home.cardSeriesSubtitle', { count: formatNumber(seriesCount) }),
                 desc: t('home.classicSeriesDesc'),
-                icon: <Clapperboard className="w-5 h-5 text-[var(--tv-accent)]" />,
+                icon: <TvSeriesIcon className="w-5 h-5 text-[var(--tv-accent)]" />,
                 action: () => onNavigateTab('series'),
               },
               {
@@ -818,7 +823,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 label: t('switcher.favoritesLabel'),
                 count: t('home.cardLiveSubtitle', { count: formatNumber(favoriteIds.length) }),
                 desc: t('home.classicFavDesc'),
-                icon: <Heart className="w-5 h-5 text-[var(--tv-accent)]" />,
+                icon: <TvFavoritesIcon className="w-5 h-5 text-[var(--tv-accent)]" />,
                 action: () => onNavigateTab('favorites'),
               },
               {
@@ -826,7 +831,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 label: t('home.cardSettingsTitle'),
                 count: `${settings.playerEngine.toUpperCase()}`,
                 desc: t('home.classicSettingsDesc'),
-                icon: <Settings className="w-5 h-5 text-[var(--tv-accent)]" />,
+                icon: <TvSettingsIcon className="w-5 h-5 text-[var(--tv-accent)]" />,
                 action: () => onNavigateTab('settings'),
               },
             ].map((tile) => (
@@ -870,7 +875,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                         <img src={item.poster} alt={item.title} className="w-full h-full object-cover" />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center text-zinc-500">
-                          <Film className="w-6 h-6" />
+                          <TvMoviesIcon className="w-6 h-6" />
                         </div>
                       )}
                       <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
@@ -1060,68 +1065,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
           role="dialog"
           aria-modal="true"
           data-tv-modal="true"
+          onClick={() => setIsLanModalOpen(false)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
         >
-          <div className="w-full max-w-md rounded-2xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] p-6 shadow-2xl space-y-4 text-center">
-            <div className="flex items-center justify-between text-left">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-3xl bg-[#0e111a] border border-white/15 p-5 shadow-2xl space-y-3"
+          >
+            <div className="flex items-center justify-between px-1">
               <div className="flex items-center space-x-2">
-                <QrCode className="w-5 h-5 text-[var(--tv-accent)]" />
-                <h3 className="text-base font-bold text-white">{t('home.lanModalTitle')}</h3>
+                <TvQrIcon className="w-5 h-5 text-[var(--tv-accent)]" />
+                <h3 className="text-base font-black text-white">{t('home.lanModalTitle')}</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsLanModalOpen(false)}
                 aria-label={t('common.close')}
-                className="p-1 rounded-lg text-zinc-400 hover:text-white cursor-pointer"
+                className="tv-focusable p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs text-zinc-400 text-left leading-relaxed">
-              {t('home.lanModalSubtitle')}
-            </p>
-
-            <div className="w-48 h-48 mx-auto p-2 bg-white rounded-2xl shadow-inner flex items-center justify-center">
-              {qrCodeDataUrl ? (
-                <img src={qrCodeDataUrl} alt={t('settings.lan.scanHeading')} className="w-full h-full" />
-              ) : (
-                <div className="text-xs text-zinc-600 animate-pulse">{t('settings.lan.headerTitle')}</div>
-              )}
-            </div>
-
-            <div className="p-3 rounded-xl bg-black/50 border border-white/10 text-left space-y-1">
-              <div className="text-[0.625rem] text-zinc-400 uppercase tracking-wider font-semibold">
-                {t('settings.lan.scanHeading')}:
-              </div>
-              <div className="font-mono text-xs text-[var(--tv-accent)] font-bold break-all">
-                {companionUrl}
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-2">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(companionUrl);
-                  setIsCopiedLanUrl(true);
-                  setTimeout(() => setIsCopiedLanUrl(false), 2000);
-                }}
-                className="tv-focusable flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition-colors cursor-pointer"
-              >
-                {isCopiedLanUrl ? t('settings.dns.copied') : t('settings.dns.copyScript')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  window.open(companionUrl, '_blank');
-                }}
-                className="tv-focusable flex-1 py-2.5 rounded-xl text-xs font-bold text-black cursor-pointer"
-                style={{ backgroundColor: 'var(--tv-accent)' }}
-              >
-                {t('home.openFullscreen')}
-              </button>
-            </div>
+            <MobileCompanionCard lanPort={settings.lanPort || 8080} compact />
           </div>
         </div>
       )}

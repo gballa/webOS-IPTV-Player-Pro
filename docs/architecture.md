@@ -132,5 +132,6 @@ sequenceDiagram
 ## 6. Deep-Dive Guides
 
 - **[Streaming Engine, DNS & Remote Navigation](streaming-and-navigation.md)** — 4-engine playback pipeline, 3-step stall watchdog, `DnsService` anti-block modes, HTTP proxy/companion endpoints, and full LG Magic Remote / keyboard matrix.
+- **[Authenticated JSON Portals, Header Directives & Unified webOS Stream Proxy](json-portal-and-proxy-architecture.md)** — Stage 1–3 JSON `config.php` bootstrap, `#EXTVLCOPT`/pipe header ingestion, Luna `keepAlive` lifecycle, `sid` session proxy, inline `#EXTM3U` wrapper sniffing, and SSRF protection.
 - **[10-Foot UI Design System & i18n Guide](ui-and-i18n.md)** — Easy vs. Classic Home, 22% sidebar parity, fluid typography clamp (`--tv-font-scale`), themes & 8 accents, zero-`backdrop-blur` rules, 7 `SettingsPrimitives`, dual-mode `LoadingScreen`, and 10-locale `i18n` architecture.
 - **[Build Pipeline & webOS Deployment](build-and-deployment.md)** — Vite Chromium 53 + `webosFileProtocolPlugin` CSS/ES5 downgrade, `./build.sh`, Debian AR IPK packaging, bundled service, and TV installation workflows.

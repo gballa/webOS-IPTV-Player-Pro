@@ -1,5 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { Play, Pause, Rewind, FastForward, Radio, Heart, Activity, Volume2, List } from 'lucide-react';
+import React, { useMemo } from 'react';
+import {
+  Play,
+  Pause,
+  RotateCcw,
+  RotateCw,
+  Heart,
+  List,
+  Subtitles,
+  Info,
+  ArrowLeft,
+  Calendar,
+} from 'lucide-react';
 import { Channel, Program, StreamMetrics } from '../../types/iptv';
 import { ChannelLogo } from '../Common/ChannelLogo';
 import { useTranslation } from '../../i18n';
@@ -22,7 +33,38 @@ interface OSDProps {
   onOpenAudioSubs: () => void;
   onOpenStreamInfo: () => void;
   onOpenChannelPicker: () => void;
+  onOpenEpg?: () => void;
+  onExitPlayer?: () => void;
   onInteract: () => void;
+}
+
+function isGenuineProgram(prog?: Program): prog is Program {
+  if (!prog || !prog.title) return false;
+  if (prog.id && prog.id.indexOf('prog-gen-') === 0) return false;
+  if (/—\s*(Live Broadcast|Block #\d+)$/i.test(prog.title)) return false;
+  if (prog.title === 'Scheduled Broadcast') return false;
+  return true;
+}
+
+function getCleanDescription(prog?: Program): string | null {
+  if (!prog || !prog.description) return null;
+  if (/^Scheduled broadcast on .+ Streamed in /i.test(prog.description)) return null;
+  const trimmed = prog.description.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveGenuineQualityTag(channel: Channel, metrics: StreamMetrics | null): string | null {
+  if (metrics && metrics.resolution && metrics.resolution !== 'N/A' && metrics.resolution !== '0x0') {
+    const parts = metrics.resolution.split('x');
+    const height = parseInt(parts[1] || '0', 10);
+    if (height >= 2160) return '4K UHD';
+    if (height >= 1080) return '1080p';
+    if (height >= 720) return '720p';
+  }
+  if (channel.resolution) {
+    return channel.resolution === '4K' ? '4K UHD' : channel.resolution;
+  }
+  return null;
 }
 
 export const OSD: React.FC<OSDProps> = React.memo(({
@@ -43,225 +85,357 @@ export const OSD: React.FC<OSDProps> = React.memo(({
   onOpenAudioSubs,
   onOpenStreamInfo,
   onOpenChannelPicker,
+  onOpenEpg,
+  onExitPlayer,
   onInteract,
 }) => {
-  const { t } = useTranslation();
-  const [nowProgress, setNowProgress] = useState(45);
+  const { t, formatTime } = useTranslation();
 
-  useEffect(() => {
-    if (currentProgram && currentProgram.start && currentProgram.end) {
-      const now = Date.now();
-      const total = currentProgram.end - currentProgram.start;
-      const elapsed = now - currentProgram.start;
-      const pct = Math.max(0, Math.min(100, (elapsed / total) * 100));
-      setNowProgress(Math.round(pct));
+  const genuineCurrent = isGenuineProgram(currentProgram) ? currentProgram : null;
+  const genuineNext = isGenuineProgram(nextProgram) ? nextProgram : null;
+  const cleanDescription = useMemo(() => getCleanDescription(genuineCurrent || undefined), [genuineCurrent]);
+  const qualityTag = useMemo(() => resolveGenuineQualityTag(channel, metrics), [channel, metrics]);
+  const hdrTag = channel.hdr && channel.hdr !== 'SDR' ? channel.hdr : null;
+
+  const epgProgressPct = useMemo(() => {
+    if (!genuineCurrent || !genuineCurrent.start || !genuineCurrent.end || genuineCurrent.end <= genuineCurrent.start) {
+      return 0;
     }
-  }, [currentProgram]);
-
-  if (!isVisible) return null;
+    const now = Date.now();
+    const elapsed = now - genuineCurrent.start;
+    const total = genuineCurrent.end - genuineCurrent.start;
+    return Math.max(0, Math.min(100, Math.round((elapsed / total) * 100)));
+  }, [genuineCurrent, currentTime]);
 
   const formatSecs = (sec: number) => {
-    if (isNaN(sec) || sec <= 0) return '00:00';
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    if (!isFinite(sec) || isNaN(sec) || sec <= 0) return '00:00';
+    const hrs = Math.floor(sec / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    const secs = Math.floor(sec % 60);
+    const mm = mins < 10 ? `0${mins}` : `${mins}`;
+    const ss = secs < 10 ? `0${secs}` : `${secs}`;
+    return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
   };
 
-  const isDvrActive = !isLive || duration > 0;
+  const hasSeekableTimeline = isFinite(duration) && duration > 15;
+  const showInteractiveScrubber = hasSeekableTimeline && !isLive;
+  const seekProgressPct = hasSeekableTimeline
+    ? Math.max(0, Math.min(100, (currentTime / duration) * 100))
+    : 0;
 
   return (
     <div
       onMouseMove={onInteract}
-      className="absolute inset-0 z-40 flex flex-col justify-between pointer-events-none p-6 sm:p-8 select-none transition-opacity duration-200"
+      className={`player-hud absolute inset-0 z-30 flex flex-col justify-between select-none transition-opacity duration-200 ${
+        isVisible ? 'opacity-100 pointer-events-none' : 'opacity-0 pointer-events-none'
+      }`}
+      aria-hidden={!isVisible}
     >
-      {/* Floating Top Header Bar */}
-      <div className="flex items-center justify-between pointer-events-auto bg-[#0b0e17]/95 border border-white/15 rounded-2xl px-6 py-3.5 shadow-2xl">
-        <div className="flex items-center space-x-4 min-w-0 flex-1 mr-4">
-          <ChannelLogo
-            channelName={channel.name}
-            logoUrl={channel.logo}
-            size="lg"
-            className="w-14 h-14 rounded-xl shadow-lg border border-white/20 shrink-0"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center space-x-3 min-w-0">
-              <span className="text-2xl sm:text-3xl font-black text-[var(--tv-accent)] font-mono shrink-0">
-                CH {channel.num}
-              </span>
-              <h1 className="text-2xl sm:text-3xl font-black text-white truncate min-w-0">
-                {channel.name}
-              </h1>
-              <button
-                onClick={onToggleFavorite}
-                className="tv-focusable p-2 min-h-[2.75rem] min-w-[2.75rem] shrink-0 flex items-center justify-center rounded-full hover:bg-white/15 text-white/80 hover:text-red-400"
-                title={isFavorite ? t('player.removeFavorite') : t('player.addFavorite')}
-              >
-                <Heart
-                  className={`w-6 h-6 ${isFavorite ? 'text-red-500 fill-red-500' : 'text-zinc-300'}`}
-                />
-              </button>
-            </div>
-            <div className="flex items-center space-x-2.5 text-xs sm:text-sm text-zinc-200 mt-1 flex-wrap gap-y-1">
-              <span className="font-bold text-zinc-300 truncate max-w-[12rem]">{channel.group}</span>
-              <span>•</span>
-              <span className="px-2.5 py-0.5 rounded-md bg-white/15 border border-white/20 font-extrabold text-white uppercase text-xs shrink-0">
-                {channel.resolution || '1080p'}
-              </span>
-              {channel.hdr && channel.hdr !== 'SDR' && (
-                <span className="px-2.5 py-0.5 rounded-md bg-amber-500/25 text-amber-300 border border-amber-500/40 font-extrabold text-xs shrink-0">
-                  {channel.hdr}
-                </span>
-              )}
-              <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-extrabold text-xs shrink-0">
-                {metrics?.engine || t('player.nativeEngine')}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Live Badge & Channel Switcher Button */}
-        <div className="flex items-center space-x-3 shrink-0">
-          {isLive ? (
-            <div className="flex items-center space-x-2 px-3.5 py-1.5 min-h-[2.75rem] rounded-full bg-red-600/30 border border-red-500 text-red-300 text-xs sm:text-sm font-black uppercase tracking-wider shrink-0">
-              <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping"></span>
-              <span>{t('common.live')}</span>
-            </div>
-          ) : (
-            <button
-              onClick={onGoToLive}
-              className="tv-focusable flex items-center space-x-2 px-4 py-2 min-h-[2.75rem] rounded-full bg-[var(--tv-accent)] text-black font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg shadow-[var(--tv-accent-glow)] shrink-0"
-            >
-              <Radio className="w-4 h-4" />
-              <span>{t('player.returnToLive')}</span>
-            </button>
-          )}
-
+      {/* Whisper-Light Top Row: Clean Exit Action Only (Status slot on right stays unobstructed) */}
+      <div
+        className="px-7 sm:px-10 pt-6 pb-10 flex items-center justify-between"
+        style={{
+          background:
+            'linear-gradient(to bottom, rgba(4, 6, 12, 0.72) 0%, rgba(4, 6, 12, 0.2) 60%, rgba(0, 0, 0, 0) 100%)',
+        }}
+      >
+        {onExitPlayer ? (
           <button
-            onClick={onOpenChannelPicker}
-            className="tv-focusable flex items-center space-x-2 px-4 py-2 min-h-[2.75rem] rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-xs sm:text-sm font-extrabold text-white shrink-0"
+            type="button"
+            data-player-control="true"
+            data-player-zone="top"
+            tabIndex={isVisible ? 0 : -1}
+            onClick={(e) => {
+              e.stopPropagation();
+              onExitPlayer();
+            }}
+            className={`player-pill-btn w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shadow-lg cursor-pointer ${
+              isVisible ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+            title={t('common.back')}
+            aria-label={t('common.back')}
           >
-            <List className="w-5 h-5" />
-            <span>{t('player.channelsBtn')}</span>
+            <ArrowLeft className="w-5 h-5" />
           </button>
-        </div>
+        ) : (
+          <div />
+        )}
+        <div />
       </div>
 
-      {/* Floating Lower-Third Dock (<= 28% viewport height, center video 100% visible) */}
-      <div className="pointer-events-auto max-h-[28%] bg-[#0b0e17]/95 border border-white/15 rounded-2xl p-4 sm:p-5 shadow-2xl flex flex-col justify-between space-y-3">
-        {/* EPG Program Summary / Channel Info (Zero generic boilerplate placeholder) */}
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            {currentProgram ? (
-              <>
-                <div className="flex items-center space-x-2.5 text-xs text-[var(--tv-accent)] font-black uppercase tracking-wider mb-0.5">
-                  <span className="shrink-0">{t('player.nowPlaying')}</span>
-                  {currentProgram.category && (
-                    <span className="px-2 py-0.5 rounded-md bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] text-white text-[0.7rem] font-bold shrink-0">
-                      {currentProgram.category}
+      {/* Airy Bottom Cinematic Gradient Scrim (Zero Box Chrome, Zero Backdrop Blur) */}
+      <div
+        onClick={(e) => {
+          e.stopPropagation();
+          onInteract();
+        }}
+        className={`px-7 sm:px-12 pt-20 pb-7 sm:pb-9 flex flex-col space-y-4 ${
+          isVisible ? 'pointer-events-auto' : 'pointer-events-none'
+        }`}
+        style={{
+          background:
+            'linear-gradient(to top, rgba(4, 6, 12, 0.96) 0%, rgba(6, 9, 17, 0.82) 48%, rgba(6, 9, 17, 0.28) 78%, rgba(0, 0, 0, 0) 100%)',
+        }}
+      >
+        {/* Unified Identity + Genuine EPG Metadata Row */}
+        <div className="flex items-end justify-between gap-6 min-w-0">
+          <div className="flex items-center space-x-4 min-w-0 flex-1">
+            <ChannelLogo
+              channelName={channel.name}
+              logoUrl={channel.logo}
+              size="lg"
+              className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#0d121e]/90 border border-white/12 p-1.5 shadow-xl shrink-0"
+            />
+
+            <div className="min-w-0 flex-1">
+              {genuineCurrent ? (
+                <>
+                  <div className="flex items-center flex-wrap gap-2 text-xs sm:text-sm font-semibold text-white/75 mb-0.5">
+                    {channel.num > 0 && (
+                      <span className="font-mono font-extrabold text-[var(--tv-accent)] shrink-0">
+                        #{channel.num}
+                      </span>
+                    )}
+                    <span className="text-white/90 font-bold truncate max-w-[14rem]">{channel.name}</span>
+                    <span className="text-white/40">·</span>
+                    <span className="font-mono text-white/70 shrink-0">
+                      {formatTime(genuineCurrent.start, { hour: '2-digit', minute: '2-digit' })} –{' '}
+                      {formatTime(genuineCurrent.end, { hour: '2-digit', minute: '2-digit' })}
                     </span>
+                    {qualityTag && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/10 border border-white/12 text-xs font-bold text-white/90 shrink-0">
+                        {qualityTag}
+                      </span>
+                    )}
+                    {hdrTag && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/30 text-xs font-bold text-amber-300 shrink-0">
+                        {hdrTag}
+                      </span>
+                    )}
+                  </div>
+                  <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white text-shadow-tv truncate min-w-0">
+                    {genuineCurrent.title}
+                  </h1>
+                  {cleanDescription && (
+                    <p className="text-xs sm:text-sm text-white/70 line-clamp-1 mt-0.5 font-medium">
+                      {cleanDescription}
+                    </p>
                   )}
-                </div>
-                <h2 className="text-lg sm:text-xl font-black text-white truncate min-w-0">
-                  {currentProgram.title}
-                </h2>
-                {currentProgram.description && (
-                  <p className="text-xs text-zinc-300 line-clamp-1 font-medium mt-0.5">
-                    {currentProgram.description}
-                  </p>
-                )}
-              </>
-            ) : (
-              <div className="flex items-center space-x-3 min-w-0">
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-black uppercase tracking-wider shrink-0">
-                  {t('player.liveFeed')}
-                </span>
-                <h2 className="text-lg sm:text-xl font-black text-white truncate min-w-0">
-                  {channel.name}
-                </h2>
-                <span className="text-xs font-bold text-zinc-400 shrink-0 truncate max-w-[10rem]">
-                  • {channel.group}
-                </span>
-              </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center flex-wrap gap-2 text-xs sm:text-sm font-semibold text-white/75 mb-0.5">
+                    {channel.num > 0 && (
+                      <span className="font-mono font-extrabold text-[var(--tv-accent)] shrink-0">
+                        #{channel.num}
+                      </span>
+                    )}
+                    {channel.group && (
+                      <span className="truncate max-w-[16rem]">{channel.group}</span>
+                    )}
+                    {qualityTag && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/10 border border-white/12 text-xs font-bold text-white/90 shrink-0">
+                        {qualityTag}
+                      </span>
+                    )}
+                    {hdrTag && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/30 text-xs font-bold text-amber-300 shrink-0">
+                        {hdrTag}
+                      </span>
+                    )}
+                  </div>
+                  <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white text-shadow-tv truncate min-w-0">
+                    {channel.name}
+                  </h1>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Quiet Up-Next Caption — Shown ONLY when genuine EPG exists */}
+          {genuineNext && (
+            <div className="hidden md:flex flex-col items-end text-right shrink-0 max-w-xs">
+              <span className="text-xs uppercase tracking-wider font-bold text-white/50">
+                {t('player.upNext')} ·{' '}
+                {formatTime(genuineNext.start, { hour: '2-digit', minute: '2-digit' })}
+              </span>
+              <span className="text-sm font-semibold text-white/90 truncate max-w-[16rem] mt-0.5">
+                {genuineNext.title}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Adaptive Progress Treatment: Interactive DVR/VOD Scrubber OR Thin Real-EPG Hairline */}
+        {showInteractiveScrubber ? (
+          <div className="flex items-center space-x-3">
+            <div
+              role="slider"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(duration)}
+              aria-valuenow={Math.round(currentTime)}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const clickPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                onSeek(clickPct * duration);
+              }}
+              className="relative flex-1 h-1.5 hover:h-2.5 bg-white/20 rounded-full overflow-hidden cursor-pointer transition-all"
+            >
+              <div
+                className="absolute left-0 top-0 bottom-0 bg-[var(--tv-accent)] rounded-full"
+                style={{ width: `${seekProgressPct}%` }}
+              />
+            </div>
+            <span className="font-mono text-xs font-semibold text-white/75 shrink-0">
+              {formatSecs(currentTime)} / {formatSecs(duration)}
+            </span>
+          </div>
+        ) : genuineCurrent ? (
+          <div className="relative w-full h-[3px] bg-white/15 rounded-full overflow-hidden">
+            <div
+              className="absolute left-0 top-0 bottom-0 bg-[var(--tv-accent)] rounded-full transition-all duration-300"
+              style={{ width: `${epgProgressPct}%` }}
+            />
+          </div>
+        ) : null}
+
+        {/* Sleek Icon-First Control Bar */}
+        <div className="flex items-center justify-between gap-4 pt-0.5">
+          {/* Left: Transport Controls */}
+          <div className="flex items-center space-x-2.5">
+            {hasSeekableTimeline && (
+              <button
+                type="button"
+                data-player-control="true"
+                data-player-zone="bottom"
+                tabIndex={isVisible ? 0 : -1}
+                onClick={() => onSeek(currentTime - 10)}
+                className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+                title={t('player.rewindTitle')}
+                aria-label={t('player.rewindTitle')}
+              >
+                <RotateCcw className="w-5 h-5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-player-control="true"
+              data-player-zone="bottom"
+              data-player-default-focus="true"
+              tabIndex={isVisible ? 0 : -1}
+              onClick={onTogglePlay}
+              className="player-primary-btn w-12 h-12 sm:w-13 sm:h-13 min-w-[3rem] min-h-[3rem] rounded-full flex items-center justify-center shadow-xl shrink-0 cursor-pointer"
+              title={isPlaying ? t('player.pauseTitle') : t('player.playTitle')}
+              aria-label={isPlaying ? t('player.pauseTitle') : t('player.playTitle')}
+            >
+              {isPlaying ? (
+                <Pause className="w-5 h-5 sm:w-6 sm:h-6 fill-current" />
+              ) : (
+                <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current ml-0.5" />
+              )}
+            </button>
+
+            {hasSeekableTimeline && (
+              <button
+                type="button"
+                data-player-control="true"
+                data-player-zone="bottom"
+                tabIndex={isVisible ? 0 : -1}
+                onClick={() => onSeek(currentTime + 10)}
+                className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+                title={t('player.forwardTitle')}
+                aria-label={t('player.forwardTitle')}
+              >
+                <RotateCw className="w-5 h-5" />
+              </button>
+            )}
+
+            {/* Conditional Return-to-Live Pill ONLY when user paused or seeked behind live */}
+            {!isLive && (
+              <button
+                type="button"
+                data-player-control="true"
+                data-player-zone="bottom"
+                tabIndex={isVisible ? 0 : -1}
+                onClick={onGoToLive}
+                className="player-pill-btn px-4 h-11 rounded-full font-bold text-xs sm:text-sm flex items-center space-x-2 shrink-0 cursor-pointer"
+              >
+                <span className="w-2 h-2 rounded-full bg-[var(--tv-accent)] shrink-0" />
+                <span>{t('player.returnToLive')}</span>
+              </button>
             )}
           </div>
 
-          {nextProgram && (
-            <div className="text-right text-xs sm:text-sm max-w-xs pl-4 border-l border-white/15 shrink-0 hidden sm:block">
-              <span className="text-[0.7rem] uppercase font-black text-[var(--tv-accent)] block mb-0.5 shrink-0">
-                {t('player.upNext')}
-              </span>
-              <div className="font-bold text-white truncate max-w-[14rem]">{nextProgram.title}</div>
-            </div>
-          )}
-        </div>
-
-        {/* Live DVR Seekbar */}
-        <div className="space-y-1.5">
-          <div
-            className="relative h-2.5 bg-white/20 rounded-full overflow-hidden cursor-pointer"
-            onClick={(e) => {
-              if (duration > 0) {
-                const rect = e.currentTarget.getBoundingClientRect();
-                const clickPct = (e.clientX - rect.left) / rect.width;
-                onSeek(clickPct * duration);
-              }
-            }}
-          >
-            <div
-              className="absolute left-0 top-0 bottom-0 bg-[var(--tv-accent)] rounded-full transition-all duration-200"
-              style={{ width: `${nowProgress}%` }}
-            />
-          </div>
-          <div className="flex justify-between text-xs font-mono font-bold text-zinc-300">
-            <span className="truncate mr-2">
-              {isDvrActive ? formatSecs(currentTime) : t('player.liveProgress')} ({nowProgress}%)
-            </span>
-            <span className="shrink-0">
-              {isLive ? t('player.liveEdge') : t('player.dvrTimeshift', { time: formatSecs(Math.max(0, duration - currentTime)) })}
-            </span>
-          </div>
-        </div>
-
-        {/* Action Buttons Row */}
-        <div className="flex items-center justify-between pt-0.5">
-          <div className="flex items-center space-x-2.5">
-            <button
-              onClick={() => onSeek(currentTime - 10)}
-              className="tv-focusable p-2.5 min-h-[2.75rem] min-w-[2.75rem] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 border border-white/15 text-white shrink-0"
-              title={t('player.rewindTitle')}
-            >
-              <Rewind className="w-5 h-5" />
-            </button>
-            <button
-              onClick={onTogglePlay}
-              className="tv-focusable p-3 min-h-[3rem] min-w-[3rem] flex items-center justify-center rounded-xl bg-[var(--tv-accent)] hover:brightness-110 text-black shadow-lg shadow-[var(--tv-accent-glow)] shrink-0"
-              title={isPlaying ? t('player.pauseTitle') : t('player.playTitle')}
-            >
-              {isPlaying ? <Pause className="w-6 h-6 fill-black" /> : <Play className="w-6 h-6 fill-black" />}
-            </button>
-            <button
-              onClick={() => onSeek(currentTime + 10)}
-              className="tv-focusable p-2.5 min-h-[2.75rem] min-w-[2.75rem] flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 border border-white/15 text-white shrink-0"
-              title={t('player.forwardTitle')}
-            >
-              <FastForward className="w-5 h-5" />
-            </button>
-          </div>
-
+          {/* Right: Clean Quick Actions */}
           <div className="flex items-center space-x-2.5 shrink-0">
             <button
-              onClick={onOpenAudioSubs}
-              className="tv-focusable flex items-center space-x-2 px-3 sm:px-4 py-2 min-h-[2.75rem] rounded-xl bg-white/15 hover:bg-white/25 border border-white/15 text-xs sm:text-sm font-extrabold text-white shrink-0"
+              type="button"
+              data-player-control="true"
+              data-player-zone="bottom"
+              tabIndex={isVisible ? 0 : -1}
+              onClick={onOpenChannelPicker}
+              className="player-pill-btn px-4 h-11 rounded-full text-xs sm:text-sm font-bold flex items-center space-x-2 shrink-0 cursor-pointer"
+              title={t('player.channelsBtn')}
             >
-              <Volume2 className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
-              <span className="truncate">{t('player.audioSub')}</span>
+              <List className="w-4 h-4 shrink-0" />
+              <span>{t('player.channelsBtn')}</span>
             </button>
+
+            {onOpenEpg && (
+              <button
+                type="button"
+                data-player-control="true"
+                data-player-zone="bottom"
+                tabIndex={isVisible ? 0 : -1}
+                onClick={onOpenEpg}
+                className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+                title={t('switcher.epgLabel')}
+                aria-label={t('switcher.epgLabel')}
+              >
+                <Calendar className="w-5 h-5" />
+              </button>
+            )}
+
             <button
-              onClick={onOpenStreamInfo}
-              className="tv-focusable flex items-center space-x-2 px-3 sm:px-4 py-2 min-h-[2.75rem] rounded-xl bg-white/15 hover:bg-white/25 border border-white/15 text-xs sm:text-sm font-extrabold text-white shrink-0"
+              type="button"
+              data-player-control="true"
+              data-player-zone="bottom"
+              tabIndex={isVisible ? 0 : -1}
+              onClick={onToggleFavorite}
+              className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+              title={isFavorite ? t('player.removeFavorite') : t('player.addFavorite')}
+              aria-label={isFavorite ? t('player.removeFavorite') : t('player.addFavorite')}
             >
-              <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="truncate">{t('player.diagnostics')}</span>
+              <Heart
+                className={`w-5 h-5 ${isFavorite ? 'text-rose-500 fill-rose-500' : ''}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              data-player-control="true"
+              data-player-zone="bottom"
+              tabIndex={isVisible ? 0 : -1}
+              onClick={onOpenAudioSubs}
+              className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+              title={t('player.audioSub')}
+              aria-label={t('player.audioSub')}
+            >
+              <Subtitles className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              data-player-control="true"
+              data-player-zone="bottom"
+              tabIndex={isVisible ? 0 : -1}
+              onClick={onOpenStreamInfo}
+              className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+              title={t('player.diagnostics')}
+              aria-label={t('player.diagnostics')}
+            >
+              <Info className="w-5 h-5" />
             </button>
           </div>
         </div>

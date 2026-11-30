@@ -1,7 +1,21 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
 
 /** Hard ceiling on mounted item DOM nodes for low-end webOS 4.0 hardware */
 export const MAX_VIRTUAL_DOM_NODES = 15;
+
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function computeCenteredScrollTop(
+  targetIndex: number,
+  rowHeight: number,
+  viewHeight: number,
+  totalCount: number
+): number {
+  if (targetIndex <= 0 || totalCount <= 0 || rowHeight <= 0) return 0;
+  const maxScroll = Math.max(0, totalCount * rowHeight - viewHeight);
+  const centered = targetIndex * rowHeight - Math.floor(viewHeight / 2) + Math.floor(rowHeight / 2);
+  return Math.max(0, Math.min(maxScroll, centered));
+}
 
 interface VirtualListProps<T> {
   items: T[];
@@ -31,8 +45,11 @@ export function VirtualList<T>({
   onScrollEnd,
 }: VirtualListProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const scrollTopRef = useRef(0);
+  const [scrollTop, setScrollTop] = useState<number>(() =>
+    computeCenteredScrollTop(focusedIndex, itemHeight, propViewportHeight || 600, items.length)
+  );
+  const scrollTopRef = useRef<number>(scrollTop);
+  const didInitialMountScrollRef = useRef<boolean>(false);
   const [containerHeight, setContainerHeight] = useState<number>(() => propViewportHeight || 600);
   const rafRef = useRef<number | null>(null);
   const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -96,25 +113,50 @@ export function VirtualList<T>({
   const activeViewportHeight = containerHeight || propViewportHeight || 600;
   const totalHeight = items.length * itemHeight;
 
-  // Auto-scroll container when focused index changes (updates scrollTopRef to skip redundant onScroll rAF render)
-  useEffect(() => {
-    if (focusedIndex >= 0 && containerRef.current) {
+  // Synchronously position scroll container before paint on mount (centered on focusedIndex)
+  // and edge-clamp smoothly on subsequent UP/DOWN cursor movement
+  useIsoLayoutEffect(() => {
+    const scroller = containerRef.current;
+    if (!scroller) return;
+
+    const measuredHeight = scroller.clientHeight > 0 ? scroller.clientHeight : activeViewportHeight;
+    if (scroller.clientHeight > 0 && scroller.clientHeight !== containerHeight) {
+      setContainerHeight(scroller.clientHeight);
+    }
+
+    if (!didInitialMountScrollRef.current) {
+      didInitialMountScrollRef.current = true;
+      if (focusedIndex > 0) {
+        const centered = computeCenteredScrollTop(
+          focusedIndex,
+          itemHeight,
+          measuredHeight,
+          items.length
+        );
+        scrollTopRef.current = centered;
+        scroller.scrollTop = centered;
+        setScrollTop(centered);
+      }
+      return;
+    }
+
+    if (focusedIndex >= 0) {
       const targetTop = focusedIndex * itemHeight;
-      const currentScroll = containerRef.current.scrollTop;
-      const viewBottom = currentScroll + activeViewportHeight;
+      const currentScroll = scroller.scrollTop;
+      const viewBottom = currentScroll + measuredHeight;
 
       if (targetTop < currentScroll) {
         scrollTopRef.current = targetTop;
-        containerRef.current.scrollTop = targetTop;
+        scroller.scrollTop = targetTop;
         setScrollTop(targetTop);
       } else if (targetTop + itemHeight > viewBottom) {
-        const nextScroll = targetTop + itemHeight - activeViewportHeight;
+        const nextScroll = targetTop + itemHeight - measuredHeight;
         scrollTopRef.current = nextScroll;
-        containerRef.current.scrollTop = nextScroll;
+        scroller.scrollTop = nextScroll;
         setScrollTop(nextScroll);
       }
     }
-  }, [focusedIndex, itemHeight, activeViewportHeight]);
+  }, [focusedIndex, itemHeight, activeViewportHeight, containerHeight, items.length]);
 
   const handleScroll = useCallback(
     (e: React.UIEvent<HTMLDivElement>) => {

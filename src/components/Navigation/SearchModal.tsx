@@ -1,5 +1,11 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Search, X, Tv, Calendar, Film, Play, ChevronRight, Mic, MicOff, Volume2, Sparkles, AlertCircle } from 'lucide-react';
+import { X, Play, ChevronRight, Mic, AlertCircle } from 'lucide-react';
+import {
+  TvSearchIcon,
+  TvLiveIcon,
+  TvGuideIcon,
+  TvMoviesIcon,
+} from '../Common/TvAppIcons';
 import { Channel, Program, VodItem } from '../../types/iptv';
 import { ChannelLogo } from '../Common/ChannelLogo';
 import { VoiceSearchService, VoiceSearchState } from '../../services/VoiceSearchService';
@@ -101,7 +107,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         {/* Search Input Bar with Voice Recognition */}
         <div className="flex items-center justify-between pb-4 border-b border-white/10 gap-2">
           <div className="flex items-center space-x-3 flex-1 min-w-0">
-            <Search className="w-5 h-5 sm:w-6 sm:h-6 text-[var(--tv-accent)] shrink-0" />
+            <TvSearchIcon className="w-5 h-5 sm:w-6 sm:h-6 text-[var(--tv-accent)] shrink-0" />
             <input
               ref={inputRef}
               type="text"
@@ -207,9 +213,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               <div className="flex justify-center items-center space-x-2 text-zinc-500">
                 <Mic className="w-5 h-5 text-rose-400" />
                 <span>•</span>
-                <Tv className="w-5 h-5 text-cyan-400" />
+                <TvLiveIcon className="w-5 h-5 text-cyan-400" />
                 <span>•</span>
-                <Film className="w-5 h-5 text-amber-400" />
+                <TvMoviesIcon className="w-5 h-5 text-amber-400" />
               </div>
               <div>{t('search.emptyPrompt')}</div>
               <div className="flex flex-wrap justify-center gap-1.5 pt-2">
@@ -234,7 +240,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               {results.channels.length > 0 && (
                 <div>
                   <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-[var(--tv-accent)] mb-2">
-                    <Tv className="w-4 h-4 shrink-0" />
+                    <TvLiveIcon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{t('search.channelsHeader', { count: formatNumber(results.channels.length) })}</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -272,7 +278,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               {results.programs.length > 0 && (
                 <div>
                   <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-emerald-400 mb-2">
-                    <Calendar className="w-4 h-4 shrink-0" />
+                    <TvGuideIcon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{t('search.programsHeader', { count: formatNumber(results.programs.length) })}</span>
                   </div>
                   <div className="space-y-1.5">
@@ -307,7 +313,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               {results.vod.length > 0 && (
                 <div>
                   <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-amber-400 mb-2">
-                    <Film className="w-4 h-4 shrink-0" />
+                    <TvMoviesIcon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{t('search.vodHeader', { count: formatNumber(results.vod.length) })}</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

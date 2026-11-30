@@ -1,9 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Server,
   Link2,
   FolderUp,
-  Smartphone,
   Sparkles,
   ArrowRight,
   Globe,
@@ -16,12 +14,28 @@ import {
   Tag,
   Eye,
   EyeOff,
+  RefreshCw,
   LucideIcon,
 } from 'lucide-react';
-import { AppSettings, Channel, PlaylistSource, VodItem } from '../../types/iptv';
+import {
+  TvPlaylistsIcon,
+  TvPortalIcon,
+  TvSettingsIcon,
+  TvQrIcon,
+} from '../Common/TvAppIcons';
+import {
+  AppSettings,
+  Channel,
+  JsonPortalPresetId,
+  JsonPortalSourceConfig,
+  PlaylistSource,
+  VodItem,
+} from '../../types/iptv';
 import { StreamingPlaylistParser, StreamingParseProgress } from '../../services/StreamingPlaylistParser';
 import { XtreamService } from '../../services/XtreamService';
-import { LanCompanionService, PushedCredentials } from '../../services/LanCompanionService';
+import { JsonPortalService, JSON_PORTAL_PRESETS } from '../../services/JsonPortalService';
+import { stampCatalogWithSourceId } from '../../services/PlaylistCatalogService';
+import { MobileCompanionCard } from '../Common/MobileCompanionCard';
 import { SettingActionButton } from '../Settings/SettingsPrimitives';
 import { useTranslation, SUPPORTED_LOCALES, type LocaleCode } from '../../i18n';
 
@@ -35,11 +49,11 @@ export interface PlaylistOnboardingScreenProps {
   onSkip: () => void;
 }
 
-type SourceTab = 'xtream' | 'm3u' | 'file';
+type SourceTab = 'xtream' | 'm3u' | 'json_api' | 'file';
 
 interface OnboardingRowInputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label: string;
-  icon: LucideIcon;
+  icon: LucideIcon | React.ComponentType<{ className?: string }>;
   rightSlot?: React.ReactNode;
 }
 
@@ -84,38 +98,29 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
   const [showXtreamPass, setShowXtreamPass] = useState(false);
   const [xtreamName, setXtreamName] = useState('');
 
+  const [jsonPortalConfig, setJsonPortalConfig] = useState<JsonPortalSourceConfig>(() =>
+    JsonPortalService.createDefaultConfig('vinebre_config')
+  );
+  const [jsonPortalName, setJsonPortalName] = useState('');
+  const [showJsonAdvanced, setShowJsonAdvanced] = useState(false);
+
   const [isImporting, setIsImporting] = useState(false);
   const [importStatus, setImportStatus] = useState('');
   const [parseProgress, setParseProgress] = useState<StreamingParseProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const [qrDataUrl, setQrDataUrl] = useState('');
-  const [pendingMobileCreds, setPendingMobileCreds] = useState<PushedCredentials | null>(null);
-
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const companionPort = settings.lanPort || 8080;
-  const companionUrl = LanCompanionService.getCompanionBaseUrl(companionPort);
 
-  useEffect(() => {
-    LanCompanionService.generateQrCode(companionUrl).then(setQrDataUrl);
-  }, [companionUrl]);
-
-  useEffect(() => {
-    const interval = setInterval(async () => {
-      const creds = await LanCompanionService.fetchPendingCredentials(companionPort);
-      if (creds) {
-        setPendingMobileCreds(creds);
-      }
-    }, 2500);
-    return () => clearInterval(interval);
-  }, [companionPort]);
+  const finishTimerRef = useRef<any>(null);
 
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      clearTimeout(finishTimerRef.current);
     };
   }, []);
 
@@ -123,12 +128,14 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
     result: { channels: Channel[]; movies: VodItem[]; series: VodItem[]; groups: string[] },
     newSource: PlaylistSource
   ) => {
+    const stamped = stampCatalogWithSourceId(result, newSource.id);
     setSuccessMessage(
-      t('onboarding.successLoaded', { channels: formatNumber(result.channels.length) })
+      t('onboarding.successLoaded', { channels: formatNumber(stamped.channels.length) })
     );
     setErrorMessage(null);
-    setTimeout(() => {
-      onImportComplete(result, newSource);
+    clearTimeout(finishTimerRef.current);
+    finishTimerRef.current = setTimeout(() => {
+      onImportComplete(stamped, newSource);
     }, 450);
   };
 
@@ -271,66 +278,59 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
     }
   };
 
-  const handleApplyPendingCredentials = async () => {
-    if (!pendingMobileCreds) return;
+  const handleImportJsonPortal = async () => {
+    if (!jsonPortalConfig.endpointUrl.trim()) {
+      setErrorMessage(t('settings.sources.jsonValidationError'));
+      return;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setErrorMessage(null);
+    setSuccessMessage(null);
     setIsImporting(true);
+    setImportStatus(t('settings.sources.statusConnectingJson'));
+
     try {
-      if (pendingMobileCreds.type === 'xtream' && pendingMobileCreds.xtreamConfig) {
-        const { host, user, pass } = pendingMobileCreds.xtreamConfig;
-        const service = new XtreamService({ host, user, pass });
-        await service.authenticate();
-        const catalog = await service.fetchFullCatalog((s) => setImportStatus(s));
-        const newSource: PlaylistSource = {
-          id: `xtream-${Date.now()}`,
-          name: pendingMobileCreds.name || `Xtream: ${user}`,
-          type: 'xtream',
-          xtreamConfig: { host, user, pass },
-          enabled: true,
-          channelCount: catalog.channels.length,
-          lastUpdated: Date.now(),
-        };
-        await LanCompanionService.clearPendingCredentials(companionPort);
-        setPendingMobileCreds(null);
-        finishWithCatalog(catalog, newSource);
-      } else if (pendingMobileCreds.type === 'm3u_url' && pendingMobileCreds.url) {
-        const result = await StreamingPlaylistParser.parseUrlStream(pendingMobileCreds.url, (p) =>
-          setParseProgress(p)
-        );
-        const newSource: PlaylistSource = {
-          id: `m3u-${Date.now()}`,
-          name: pendingMobileCreds.name || t('settings.sources.typeM3u'),
-          type: 'm3u_url',
-          url: pendingMobileCreds.url,
-          enabled: true,
-          channelCount: result.channels.length,
-          lastUpdated: Date.now(),
-        };
-        await LanCompanionService.clearPendingCredentials(companionPort);
-        setPendingMobileCreds(null);
-        finishWithCatalog(result, newSource);
-      } else if (pendingMobileCreds.type === 'm3u_file' && pendingMobileCreds.content) {
-        const result = await StreamingPlaylistParser.parseTextChunked(pendingMobileCreds.content, (p) =>
-          setParseProgress(p)
-        );
-        const newSource: PlaylistSource = {
-          id: `file-${Date.now()}`,
-          name: pendingMobileCreds.name || t('settings.sources.typeFile'),
-          type: 'm3u_file',
-          enabled: true,
-          channelCount: result.channels.length,
-          lastUpdated: Date.now(),
-        };
-        await LanCompanionService.clearPendingCredentials(companionPort);
-        setPendingMobileCreds(null);
-        finishWithCatalog(result, newSource);
+      const sourceId = `json-${Date.now()}`;
+      const disablePublicDnsFallback =
+        settings.dnsEnabled === false || settings.dnsProvider === 'system';
+      const result = await JsonPortalService.fetchAndParsePortal(
+        jsonPortalConfig,
+        settings.proxyTransport,
+        companionPort,
+        controller.signal,
+        sourceId,
+        { disablePublicDnsFallback }
+      );
+
+      if (result.channels.length === 0) {
+        setErrorMessage(t('settings.sources.statusNoValidStreams'));
+        return;
       }
+
+      const newSource: PlaylistSource = {
+        id: sourceId,
+        name: jsonPortalName.trim() || t('settings.sources.tabJsonPortal'),
+        type: 'json_api',
+        jsonPortalConfig: { ...jsonPortalConfig },
+        defaultStreamHeaders: result.defaultStreamHeaders,
+        lastServerNotification: result.serverNotification,
+        enabled: true,
+        channelCount: result.channels.length,
+        lastUpdated: Date.now(),
+      };
+
+      finishWithCatalog(result, newSource);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unknown error';
-      setErrorMessage(t('settings.sources.mobileError', { error: msg }));
+      const msg = err instanceof Error ? err.message : 'Network error';
+      if (msg !== 'Parsing cancelled by user' && msg !== 'Aborted') {
+        setErrorMessage(t('settings.sources.statusFailed', { error: msg }));
+      }
     } finally {
       setIsImporting(false);
       setParseProgress(null);
+      abortControllerRef.current = null;
     }
   };
 
@@ -347,14 +347,14 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
     label: string;
     badge: string;
     desc: string;
-    icon: LucideIcon;
+    icon: LucideIcon | React.ComponentType<{ className?: string }>;
   }[] = [
     {
       id: 'xtream',
       label: t('onboarding.xtreamTab'),
       badge: t('settings.sources.tabXtreamBadge'),
       desc: t('settings.sources.tabXtreamDesc'),
-      icon: Server,
+      icon: TvPlaylistsIcon,
     },
     {
       id: 'm3u',
@@ -364,11 +364,18 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
       icon: Link2,
     },
     {
+      id: 'json_api',
+      label: t('onboarding.jsonPortalTab'),
+      badge: t('settings.sources.tabJsonPortalBadge'),
+      desc: t('settings.sources.tabJsonPortalDesc'),
+      icon: TvPortalIcon,
+    },
+    {
       id: 'file',
       label: t('onboarding.fileTab'),
       badge: t('settings.sources.tabFileBadge'),
       desc: t('settings.sources.tabFileDesc'),
-      icon: FolderUp,
+      icon: TvQrIcon,
     },
   ];
 
@@ -648,7 +655,7 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
                         ? t('settings.sources.xtreamConnecting')
                         : t('settings.sources.xtreamConnectBtn')
                     }
-                    icon={Server}
+                    icon={TvPlaylistsIcon}
                     loading={isImporting}
                     onClick={handleImportXtream}
                     className="w-full sm:w-auto px-7"
@@ -730,6 +737,171 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
               </div>
             )}
 
+            {/* Tab 3: Authenticated JSON Portal (Compact 3-Row 10-Foot Flow + Optional Header Drawer) */}
+            {sourceTab === 'json_api' && (
+              <div className="flex flex-col space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {JSON_PORTAL_PRESETS.map((p) => {
+                    const isSel = jsonPortalConfig.presetId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={isImporting}
+                        onClick={() =>
+                          setJsonPortalConfig((prev) =>
+                            JsonPortalService.applyPreset(prev, p.id as JsonPortalPresetId)
+                          )
+                        }
+                        className={`tv-focusable px-3.5 py-2 rounded-xl text-xs font-black border cursor-pointer ${
+                          isSel
+                            ? 'bg-[var(--tv-accent)] text-black border-white'
+                            : 'bg-[#0b0e17] text-zinc-200 border-white/15 hover:border-white/35'
+                        }`}
+                      >
+                        {p.id === 'vinebre_config'
+                          ? t('settings.sources.jsonPresetAndroid')
+                          : p.id === 'generic_json'
+                          ? t('settings.sources.jsonPresetGeneric')
+                          : t('settings.sources.jsonPresetCustom')}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <OnboardingRowInput
+                  label={t('settings.sources.jsonEndpointLabel')}
+                  icon={Globe}
+                  type="url"
+                  placeholder="https://portal.example.com/config.php"
+                  value={jsonPortalConfig.endpointUrl}
+                  onChange={(e) =>
+                    setJsonPortalConfig((prev) => ({ ...prev, endpointUrl: e.target.value }))
+                  }
+                  disabled={isImporting}
+                />
+
+                <OnboardingRowInput
+                  label={t('settings.sources.jsonDeviceHexLabel')}
+                  icon={TvPortalIcon}
+                  placeholder="a1b2c3d4e5f60708"
+                  value={jsonPortalConfig.deviceHexId}
+                  onChange={(e) =>
+                    setJsonPortalConfig((prev) => ({
+                      ...prev,
+                      deviceHexId: e.target.value.trim().toLowerCase(),
+                    }))
+                  }
+                  disabled={isImporting}
+                  className="font-mono"
+                  rightSlot={
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setJsonPortalConfig((prev) => ({
+                          ...prev,
+                          deviceHexId: JsonPortalService.generateDeviceHexId(),
+                        }))
+                      }
+                      className="tv-focusable px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center space-x-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-[var(--tv-accent)]" />
+                      <span>{t('settings.sources.jsonRegenerateHex')}</span>
+                    </button>
+                  }
+                />
+
+                <OnboardingRowInput
+                  label={t('settings.sources.m3uNameLabel')}
+                  icon={Tag}
+                  placeholder={t('settings.sources.jsonNamePlaceholder')}
+                  value={jsonPortalName}
+                  onChange={(e) => setJsonPortalName(e.target.value)}
+                  disabled={isImporting}
+                />
+
+                {showJsonAdvanced && (
+                  <div className="space-y-2.5 pt-1">
+                    <OnboardingRowInput
+                      label="User-Agent"
+                      icon={TvPortalIcon}
+                      placeholder="Android Vinebre Software"
+                      value={jsonPortalConfig.bootstrapHeaders.userAgent || ''}
+                      onChange={(e) =>
+                        setJsonPortalConfig((prev) => ({
+                          ...prev,
+                          presetId: 'custom',
+                          bootstrapHeaders: {
+                            ...prev.bootstrapHeaders,
+                            userAgent: e.target.value,
+                          },
+                        }))
+                      }
+                      disabled={isImporting}
+                      className="font-mono text-sm"
+                    />
+                    <OnboardingRowInput
+                      label="Referer"
+                      icon={Link2}
+                      placeholder="https://www.digitalturbine.com/"
+                      value={jsonPortalConfig.bootstrapHeaders.referer || ''}
+                      onChange={(e) =>
+                        setJsonPortalConfig((prev) => ({
+                          ...prev,
+                          presetId: 'custom',
+                          bootstrapHeaders: {
+                            ...prev.bootstrapHeaders,
+                            referer: e.target.value,
+                          },
+                        }))
+                      }
+                      disabled={isImporting}
+                      className="font-mono text-sm"
+                    />
+                    <OnboardingRowInput
+                      label="Cookie"
+                      icon={KeyRound}
+                      placeholder="Update=1763997662"
+                      value={jsonPortalConfig.cookieValue}
+                      onChange={(e) =>
+                        setJsonPortalConfig((prev) => ({
+                          ...prev,
+                          cookieValue: e.target.value,
+                        }))
+                      }
+                      disabled={isImporting}
+                      className="font-mono text-sm"
+                    />
+                  </div>
+                )}
+
+                <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                  <SettingActionButton
+                    label={
+                      showJsonAdvanced
+                        ? t('settings.sources.jsonHideAdvanced')
+                        : t('settings.sources.jsonShowAdvanced')
+                    }
+                    variant="secondary"
+                    icon={TvSettingsIcon}
+                    onClick={() => setShowJsonAdvanced((prev) => !prev)}
+                  />
+
+                  <SettingActionButton
+                    label={
+                      isImporting
+                        ? t('settings.sources.m3uFetching')
+                        : t('settings.sources.jsonConnectBtn')
+                    }
+                    icon={TvPortalIcon}
+                    loading={isImporting}
+                    onClick={handleImportJsonPortal}
+                    className="w-full sm:w-auto px-7"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Tab 3: Local File & Mobile QR */}
             {sourceTab === 'file' && (
               <div className="flex flex-col space-y-3.5">
@@ -762,42 +934,8 @@ export const PlaylistOnboardingScreen: React.FC<PlaylistOnboardingScreenProps> =
                   />
                 </div>
 
-                {/* Mobile QR Companion Row */}
-                <div className="rounded-2xl bg-[#0b0e17] border border-white/12 p-5 flex items-center space-x-4">
-                  {qrDataUrl ? (
-                    <img
-                      src={qrDataUrl}
-                      alt={t('settings.sources.qrAlt')}
-                      className="w-24 h-24 rounded-xl bg-white p-1.5 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-24 h-24 rounded-xl bg-black/40 border border-white/10 flex items-center justify-center shrink-0">
-                      <Smartphone className="w-7 h-7 text-zinc-400" />
-                    </div>
-                  )}
-
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex items-center space-x-2">
-                      <Smartphone className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
-                      <span className="text-base font-black text-white truncate">
-                        {t('settings.sources.pushFromPhone')}
-                      </span>
-                    </div>
-                    <p className="text-xs sm:text-sm text-zinc-300 font-medium leading-snug">
-                      {t('settings.sources.pushFromPhoneDesc')}
-                    </p>
-                    <div className="text-xs font-mono text-[var(--tv-accent)] truncate">
-                      {companionUrl}
-                    </div>
-                    {pendingMobileCreds && (
-                      <SettingActionButton
-                        label={t('settings.sources.importToTv')}
-                        onClick={handleApplyPendingCredentials}
-                        className="mt-1 min-h-[2.75rem] text-sm"
-                      />
-                    )}
-                  </div>
-                </div>
+                {/* Mobile QR Companion Card */}
+                <MobileCompanionCard lanPort={companionPort} compact />
               </div>
             )}
           </div>

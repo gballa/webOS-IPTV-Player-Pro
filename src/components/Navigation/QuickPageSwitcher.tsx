@@ -1,24 +1,22 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AppTab, Channel } from '../../types/iptv';
 import {
-  Home,
-  Tv,
-  Calendar,
-  Film,
-  Clapperboard,
-  Heart,
-  Settings,
   X,
-  Sparkles,
   ArrowRight,
   Zap,
-  Search,
-  Check,
   Radio,
-  Layers,
   ChevronRight,
-  Info,
 } from 'lucide-react';
+import {
+  TvHomeIcon,
+  TvLiveIcon,
+  TvGuideIcon,
+  TvMoviesIcon,
+  TvSeriesIcon,
+  TvFavoritesIcon,
+  TvSettingsIcon,
+  TvSearchIcon,
+} from '../Common/TvAppIcons';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { useTranslation } from '../../i18n';
 
@@ -72,7 +70,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
         num: 1,
         label: t('switcher.homeLabel'),
         badge: t('switcher.homeBadge'),
-        icon: <Home className="w-6 h-6" />,
+        icon: <TvHomeIcon className="w-6 h-6" />,
         detail: t('switcher.homeDetail'),
         features: [t('switcher.homeFeat1'), t('switcher.homeFeat2'), t('switcher.homeFeat3')],
       },
@@ -85,7 +83,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
           : t('switcher.liveBadgeStreams', {
               count: channelsCount >= 1000 ? `${(channelsCount / 1000).toFixed(1)}k` : formatNumber(channelsCount),
             }),
-        icon: <Tv className="w-6 h-6" />,
+        icon: <TvLiveIcon className="w-6 h-6" />,
         detail: t('switcher.liveDetail'),
         features: [t('switcher.liveFeat1'), t('switcher.liveFeat2'), t('switcher.liveFeat3')],
       },
@@ -94,7 +92,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
         num: 3,
         label: t('switcher.epgLabel'),
         badge: t('switcher.epgBadge'),
-        icon: <Calendar className="w-6 h-6" />,
+        icon: <TvGuideIcon className="w-6 h-6" />,
         detail: t('switcher.epgDetail'),
         features: [t('switcher.epgFeat1'), t('switcher.epgFeat2'), t('switcher.epgFeat3')],
       },
@@ -106,7 +104,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
           moviesCount > 0
             ? t('switcher.vodBadgeCount', { count: formatNumber(moviesCount) })
             : t('switcher.vodBadgeDefault'),
-        icon: <Film className="w-6 h-6" />,
+        icon: <TvMoviesIcon className="w-6 h-6" />,
         detail: t('switcher.vodDetail'),
         features: [t('switcher.vodFeat1'), t('switcher.vodFeat2'), t('switcher.vodFeat3')],
       },
@@ -118,7 +116,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
           seriesCount > 0
             ? t('switcher.seriesBadgeCount', { count: formatNumber(seriesCount) })
             : t('switcher.seriesBadgeDefault'),
-        icon: <Clapperboard className="w-6 h-6" />,
+        icon: <TvSeriesIcon className="w-6 h-6" />,
         detail: t('switcher.seriesDetail'),
         features: [t('switcher.seriesFeat1'), t('switcher.seriesFeat2'), t('switcher.seriesFeat3')],
       },
@@ -127,7 +125,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
         num: 6,
         label: t('switcher.favoritesLabel'),
         badge: t('switcher.favoritesBadge', { count: formatNumber(favoritesCount) }),
-        icon: <Heart className="w-6 h-6" />,
+        icon: <TvFavoritesIcon className="w-6 h-6" />,
         detail: t('switcher.favoritesDetail'),
         features: [t('switcher.favoritesFeat1'), t('switcher.favoritesFeat2'), t('switcher.favoritesFeat3')],
       },
@@ -139,7 +137,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
           sleepTimerRemainingSec && sleepTimerRemainingSec > 0
             ? t('switcher.settingsBadgeSleep', { min: Math.ceil(sleepTimerRemainingSec / 60) })
             : `${playerEngine.toUpperCase()} • ${bufferSec}s`,
-        icon: <Settings className="w-6 h-6" />,
+        icon: <TvSettingsIcon className="w-6 h-6" />,
         detail: t('switcher.settingsDetail'),
         features: [t('switcher.settingsFeat1'), t('switcher.settingsFeat2'), t('switcher.settingsFeat3')],
       },
@@ -421,7 +419,7 @@ export const QuickPageSwitcher: React.FC<QuickPageSwitcherProps> = ({
                 className="tv-focusable hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-zinc-300 hover:text-white text-xs font-semibold border border-white/10 transition-colors"
                 title={t('switcher.searchTitle')}
               >
-                <Search className="w-3.5 h-3.5 text-amber-400" />
+                <TvSearchIcon className="w-3.5 h-3.5 text-amber-400" />
                 <span>{t('common.search')}</span>
                 <span className="text-[10px] font-mono text-zinc-500">[Y]</span>
               </button>

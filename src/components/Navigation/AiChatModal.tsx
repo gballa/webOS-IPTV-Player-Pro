@@ -9,10 +9,6 @@ import {
   Cpu,
   Tv,
   Trophy,
-  Zap,
-  Layers,
-  ArrowRight,
-  MessageSquare,
 } from 'lucide-react';
 import { AiService, ChatMessage, AssistantRole, GeminiModelId } from '../../services/AiService';
 import { useTranslation } from '../../i18n';

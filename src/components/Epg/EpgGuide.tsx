@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Channel, Program } from '../../types/iptv';
-import { Calendar, Clock, Play, Bell, History, Radio, ChevronRight, Check, Search } from 'lucide-react';
+import { Clock, Play, Bell, History, ChevronRight, Check } from 'lucide-react';
+import { TvGuideIcon, TvSearchIcon } from '../Common/TvAppIcons';
 import { StorageService } from '../../services/StorageService';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { VirtualList } from '../Common/VirtualList';
@@ -202,7 +203,7 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
         <div className="px-3.5 py-3 border-b border-white/10 bg-[#121622] shrink-0 flex items-center justify-between gap-2">
           <div className="flex items-center space-x-2.5 truncate min-w-0">
             <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border bg-[#181d2a] border-white/10 text-[var(--tv-accent)]">
-              <Calendar className="w-4 h-4" />
+              <TvGuideIcon className="w-4.5 h-4.5" />
             </div>
             <span className="font-extrabold text-sm sm:text-base text-white truncate">{t('epg.title')}</span>
           </div>
@@ -226,7 +227,7 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
 
           {/* Search Bar for fast navigation across 10K+ channels */}
           <div className="relative">
-            <Search className="w-5 h-5 text-zinc-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <TvSearchIcon className="w-5 h-5 text-zinc-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               placeholder={t('epg.searchPlaceholder')}

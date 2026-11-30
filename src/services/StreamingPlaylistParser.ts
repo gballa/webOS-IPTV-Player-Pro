@@ -1,5 +1,6 @@
-import { Channel, VodItem } from '../types/iptv';
+import { Channel, StreamHttpHeaders, VodItem } from '../types/iptv';
 import { DnsService } from './DnsService';
+import { JsonPortalService } from './JsonPortalService';
 import { normalizeGroupName, inferChannelGroup } from './PlaylistParser';
 
 export interface StreamingParseProgress {
@@ -43,6 +44,7 @@ export class StreamingPlaylistParser {
     let leftover = '';
     let currentExtinf: string | null = null;
     let currentExtGrp: string | null = null;
+    let currentHeaders: StreamHttpHeaders | undefined = undefined;
     let chNo = 1;
     let processedLines = 0;
     const startTime = Date.now();
@@ -80,8 +82,14 @@ export class StreamingPlaylistParser {
         if (line.startsWith('#EXTINF:')) {
           currentExtinf = line;
           currentExtGrp = null;
+          currentHeaders = undefined;
         } else if (line.toUpperCase().startsWith('#EXTGRP:')) {
           currentExtGrp = line.substring(8).trim();
+        } else if (
+          line.toUpperCase().startsWith('#EXTVLCOPT:') ||
+          line.toUpperCase().startsWith('#KODIPROP:')
+        ) {
+          currentHeaders = JsonPortalService.parseM3uHeaderDirective(line, currentHeaders);
         } else if (!line.startsWith('#') && currentExtinf) {
           const streamUrl = line;
           this.processStreamItem(
@@ -92,11 +100,13 @@ export class StreamingPlaylistParser {
             movies,
             seriesMap,
             groupsSet,
-            currentExtGrp
+            currentExtGrp,
+            currentHeaders
           );
           chNo++;
           currentExtinf = null;
           currentExtGrp = null;
+          currentHeaders = undefined;
         }
 
         if (linesSinceYield >= BATCH_YIELD_LINES) {
@@ -134,7 +144,8 @@ export class StreamingPlaylistParser {
         movies,
         seriesMap,
         groupsSet,
-        currentExtGrp
+        currentExtGrp,
+        currentHeaders
       );
     }
 
@@ -199,6 +210,7 @@ export class StreamingPlaylistParser {
 
     let currentExtinf: string | null = null;
     let currentExtGrp: string | null = null;
+    let currentUrlHeaders: StreamHttpHeaders | undefined = undefined;
     let chNo = 1;
     let processedLines = 0;
     let bytesRead = 0;
@@ -239,8 +251,14 @@ export class StreamingPlaylistParser {
         if (line.startsWith('#EXTINF:')) {
           currentExtinf = line;
           currentExtGrp = null;
+          currentUrlHeaders = undefined;
         } else if (line.toUpperCase().startsWith('#EXTGRP:')) {
           currentExtGrp = line.substring(8).trim();
+        } else if (
+          line.toUpperCase().startsWith('#EXTVLCOPT:') ||
+          line.toUpperCase().startsWith('#KODIPROP:')
+        ) {
+          currentUrlHeaders = JsonPortalService.parseM3uHeaderDirective(line, currentUrlHeaders);
         } else if (!line.startsWith('#') && currentExtinf) {
           this.processStreamItem(
             currentExtinf,
@@ -250,11 +268,13 @@ export class StreamingPlaylistParser {
             movies,
             seriesMap,
             groupsSet,
-            currentExtGrp
+            currentExtGrp,
+            currentUrlHeaders
           );
           chNo++;
           currentExtinf = null;
           currentExtGrp = null;
+          currentUrlHeaders = undefined;
         }
 
         if (linesSinceYield >= BATCH_YIELD) {
@@ -289,7 +309,8 @@ export class StreamingPlaylistParser {
         movies,
         seriesMap,
         groupsSet,
-        currentExtGrp
+        currentExtGrp,
+        currentUrlHeaders
       );
     }
 
@@ -344,6 +365,7 @@ export class StreamingPlaylistParser {
     let lineStart = 0;
     let currentExtinf: string | null = null;
     let currentExtGrp: string | null = null;
+    let currentTextHeaders: StreamHttpHeaders | undefined = undefined;
     let chNo = 1;
     let processedLines = 0;
     const startTime = Date.now();
@@ -369,8 +391,14 @@ export class StreamingPlaylistParser {
       if (line.startsWith('#EXTINF:')) {
         currentExtinf = line;
         currentExtGrp = null;
+        currentTextHeaders = undefined;
       } else if (line.toUpperCase().startsWith('#EXTGRP:')) {
         currentExtGrp = line.substring(8).trim();
+      } else if (
+        line.toUpperCase().startsWith('#EXTVLCOPT:') ||
+        line.toUpperCase().startsWith('#KODIPROP:')
+      ) {
+        currentTextHeaders = JsonPortalService.parseM3uHeaderDirective(line, currentTextHeaders);
       } else if (!line.startsWith('#') && currentExtinf) {
         processedLines++;
         this.processStreamItem(
@@ -381,11 +409,13 @@ export class StreamingPlaylistParser {
           movies,
           seriesMap,
           groupsSet,
-          currentExtGrp
+          currentExtGrp,
+          currentTextHeaders
         );
         chNo++;
         currentExtinf = null;
         currentExtGrp = null;
+        currentTextHeaders = undefined;
 
         if (processedLines % BATCH_SIZE === 0) {
           const percent = Math.min(99, Math.round((currentPos / totalLength) * 100));
@@ -490,6 +520,35 @@ export class StreamingPlaylistParser {
           var m = title.match(/\\b(19\\d{2}|20\\d{2})\\b/);
           return m ? m[1] : null;
         }
+        function assignHdr(target, key, val) {
+          var k = (key || '').trim();
+          var v = (val || '').trim();
+          if (!k || !v) return target;
+          if (!target) target = {};
+          var low = k.toLowerCase();
+          if (low === 'user-agent' || low === 'user_agent' || low === 'http-user-agent') target.userAgent = v;
+          else if (low === 'referer' || low === 'referrer' || low === 'http-referrer' || low === 'http-referer') target.referer = v;
+          else if (low === 'origin' || low === 'http-origin') target.origin = v;
+          else if (low === 'cookie' || low === 'http-cookie') target.cookie = v;
+          else if (low === 'x-forwarded-for' || low === 'http-x-forwarded-for') target.xForwardedFor = v;
+          else {
+            if (!target.customHeaders) target.customHeaders = {};
+            target.customHeaders[k] = v;
+          }
+          return target;
+        }
+        function parseHeaderQuery(qStr, target) {
+          var pairs = qStr.split('&');
+          for (var p = 0; p < pairs.length; p++) {
+            var eq = pairs[p].indexOf('=');
+            if (eq === -1) continue;
+            var rk = pairs[p].slice(0, eq).trim();
+            var rv = pairs[p].slice(eq + 1).trim();
+            try { if (rv.indexOf('%') !== -1) rv = decodeURIComponent(rv); } catch (e) {}
+            target = assignHdr(target, rk, rv);
+          }
+          return target;
+        }
         self.onmessage = function(e) {
           var content = e.data.content || '';
           var totalLength = content.length;
@@ -501,18 +560,39 @@ export class StreamingPlaylistParser {
           var groupsSet = new Set();
           var currentExtinf = null;
           var currentExtGrp = null;
+          var currentHeaders = null;
           var chNo = 1;
           var startTime = Date.now();
 
           for (var i = 0; i < totalLines; i++) {
             var line = lines[i].trim();
             if (!line) continue;
+            var upperLine = line.toUpperCase();
             if (line.indexOf('#EXTINF:') === 0) {
               currentExtinf = line;
               currentExtGrp = null;
-            } else if (line.toUpperCase().indexOf('#EXTGRP:') === 0) {
+              currentHeaders = null;
+            } else if (upperLine.indexOf('#EXTGRP:') === 0) {
               currentExtGrp = line.substring(8).trim();
+            } else if (upperLine.indexOf('#EXTVLCOPT:') === 0) {
+              var optRest = line.substring(11).trim();
+              var optEq = optRest.indexOf('=');
+              if (optEq !== -1) {
+                currentHeaders = assignHdr(currentHeaders, optRest.slice(0, optEq), optRest.slice(optEq + 1));
+              }
+            } else if (upperLine.indexOf('#KODIPROP:') === 0) {
+              var kpRest = line.substring(10).trim();
+              if (kpRest.toLowerCase().indexOf('inputstream.adaptive.stream_headers=') === 0) {
+                currentHeaders = parseHeaderQuery(kpRest.slice(36), currentHeaders);
+              }
             } else if (line.charCodeAt(0) !== 35 && currentExtinf) {
+              var pipeIdx = line.indexOf('|');
+              var cleanLineUrl = pipeIdx !== -1 ? line.slice(0, pipeIdx).trim() : line;
+              var itemHeaders = currentHeaders ? Object.assign({}, currentHeaders) : null;
+              if (pipeIdx !== -1) {
+                itemHeaders = parseHeaderQuery(line.slice(pipeIdx + 1).trim(), itemHeaders);
+              }
+              line = cleanLineUrl;
               var commaIdx = currentExtinf.indexOf(',');
               var rawTitle = commaIdx !== -1 ? currentExtinf.substring(commaIdx + 1).trim() : ('Channel ' + chNo);
               var tvgId = extractAttr(currentExtinf, 'tvg-id');
@@ -530,6 +610,7 @@ export class StreamingPlaylistParser {
 
               var isSeries = lowerUrl.indexOf('/series/') !== -1 || /s\\d{1,2}\\s?e\\d{1,2}/i.test(lowerTitle) || /\\bseason\\s?\\d+\\s*(episode|ep)\\s?\\d+/i.test(lowerTitle) || (isVodContainer && (lowerGroup.indexOf('series') !== -1 || lowerGroup.indexOf('serials') !== -1));
               if (isSeries) {
+                var vodGroup = normGroup(rawGroup, '') || 'Uncategorized';
                 var sM = cleanTitle.match(/s(\\d{1,2})/i);
                 var eM = cleanTitle.match(/e(\\d{1,2})/i);
                 var sNum = sM ? parseInt(sM[1], 10) : 1;
@@ -544,10 +625,11 @@ export class StreamingPlaylistParser {
                     type: 'series',
                     poster: tvgLogo || undefined,
                     backdrop: tvgLogo || undefined,
-                    genre: groupTitle,
+                    group: vodGroup,
+                    genre: vodGroup,
                     streamUrl: line,
-                    year: extractYr(cleanTitle) || '2024',
-                    rating: 8.5,
+                    streamHeaders: itemHeaders || undefined,
+                    year: extractYr(cleanTitle) || undefined,
                     seasons: []
                   };
                   seriesMap.set(sKey, sObj);
@@ -562,22 +644,23 @@ export class StreamingPlaylistParser {
                   episodeNumber: eNum,
                   title: cleanTitle,
                   streamUrl: line,
-                  duration: 2700
+                  streamHeaders: itemHeaders || undefined
                 });
               } else {
                 var isMovie = lowerUrl.indexOf('/movie/') !== -1 || isVodContainer || /\\bvod\\b/i.test(lowerGroup);
                 if (isMovie) {
+                  var movGroup = normGroup(rawGroup, '') || 'Uncategorized';
                   movies.push({
                     id: 'vod-' + chNo,
                     title: cleanTitle,
                     type: 'movie',
                     poster: tvgLogo || undefined,
                     backdrop: tvgLogo || undefined,
-                    genre: groupTitle,
+                    group: movGroup,
+                    genre: movGroup,
                     streamUrl: line,
-                    year: extractYr(cleanTitle) || '2024',
-                    rating: 8.2,
-                    duration: 7200
+                    streamHeaders: itemHeaders || undefined,
+                    year: extractYr(cleanTitle) || undefined
                   });
                 } else {
                   var lowerCombo = lowerTitle + ' ' + lowerGroup;
@@ -591,6 +674,7 @@ export class StreamingPlaylistParser {
                     logo: tvgLogo || undefined,
                     group: groupTitle,
                     streamUrl: line,
+                    streamHeaders: itemHeaders || undefined,
                     epgId: tvgId || undefined,
                     catchupDays: catchupDays ? parseInt(catchupDays, 10) : undefined,
                     resolution: res,
@@ -607,6 +691,7 @@ export class StreamingPlaylistParser {
               chNo++;
               currentExtinf = null;
               currentExtGrp = null;
+              currentHeaders = null;
               if (chNo % 2000 === 0) {
                 var elapsed = Math.max(0.1, (Date.now() - startTime) / 1000);
                 self.postMessage({
@@ -700,14 +785,19 @@ export class StreamingPlaylistParser {
    */
   private static processStreamItem(
     extinf: string,
-    streamUrl: string,
+    rawStreamUrl: string,
     fallbackNum: number,
     channels: Channel[],
     movies: VodItem[],
     seriesMap: Map<string, VodItem>,
     groupsSet: Set<string>,
-    extGrp?: string | null
+    extGrp?: string | null,
+    directiveHeaders?: StreamHttpHeaders
   ) {
+    const { cleanUrl: streamUrl, streamHeaders } = JsonPortalService.extractPipeHeadersFromUrl(
+      rawStreamUrl,
+      directiveHeaders
+    );
     const commaIdx = extinf.indexOf(',');
     const rawTitle = commaIdx !== -1 ? extinf.substring(commaIdx + 1).trim() : 'Channel ' + fallbackNum;
 
@@ -769,6 +859,7 @@ export class StreamingPlaylistParser {
 
       const seriesKey = baseSeriesTitle.toLowerCase();
 
+      const vodGroup = normalizeGroupName(rawGroupAttr) || 'Uncategorized';
       let seriesObj = seriesMap.get(seriesKey);
       if (!seriesObj) {
         seriesObj = {
@@ -777,10 +868,11 @@ export class StreamingPlaylistParser {
           type: 'series',
           poster: tvgLogo || undefined,
           backdrop: tvgLogo || undefined,
-          genre: groupTitle,
+          group: vodGroup,
+          genre: vodGroup,
           streamUrl,
-          year: this.extractYear(cleanTitle) || '2024',
-          rating: 8.5,
+          streamHeaders,
+          year: this.extractYear(cleanTitle) || undefined,
           seasons: [],
         };
         seriesMap.set(seriesKey, seriesObj);
@@ -805,7 +897,7 @@ export class StreamingPlaylistParser {
           episodeNumber: episodeNum,
           title: cleanTitle,
           streamUrl,
-          duration: 2700, // ~45 min
+          streamHeaders,
         });
         season.episodes.sort((a, b) => a.episodeNumber - b.episodeNumber);
       }
@@ -819,17 +911,18 @@ export class StreamingPlaylistParser {
       /\bvod\b/i.test(lowerGroup);
 
     if (isMovie) {
+      const movGroup = normalizeGroupName(rawGroupAttr) || 'Uncategorized';
       movies.push({
         id: `vod-${Math.random().toString(36).substring(2, 9)}`,
         title: cleanTitle,
         type: 'movie',
         poster: tvgLogo || undefined,
         backdrop: tvgLogo || undefined,
-        genre: groupTitle,
+        group: movGroup,
+        genre: movGroup,
         streamUrl,
-        year: this.extractYear(cleanTitle) || '2024',
-        rating: 8.2,
-        duration: 7200, // ~2h
+        streamHeaders,
+        year: this.extractYear(cleanTitle) || undefined,
       });
       return;
     }
@@ -869,6 +962,7 @@ export class StreamingPlaylistParser {
       logo: tvgLogo || undefined,
       group: groupTitle,
       streamUrl: streamUrl.trim(),
+      streamHeaders,
       epgId: tvgId || undefined,
       catchupDays: catchupDays ? parseInt(catchupDays, 10) : undefined,
       resolution,

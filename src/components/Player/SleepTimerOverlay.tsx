@@ -36,21 +36,18 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
   return (
     <>
       {/* Floating Visual Countdown HUD Badge */}
-      <div className="fixed top-6 right-6 z-40 pointer-events-auto">
+      <div className="fixed top-7 right-8 z-40 pointer-events-auto">
         <button
           onClick={() => setIsOpenMenu(true)}
-          className={`tv-focusable flex items-center space-x-2 px-3 py-1.5 rounded-full border shadow-xl transition-all cursor-pointer ${
+          className={`tv-focusable flex items-center space-x-2 px-3.5 py-2 rounded-full border shadow-xl transition-all cursor-pointer ${
             isWarning
-              ? 'bg-amber-950/90 border-amber-400 text-amber-200 animate-pulse ring-2 ring-amber-400'
-              : 'bg-[#0b0d14]/95 border-white/20 text-white hover:border-[var(--tv-accent)] hover:bg-black/95'
+              ? 'bg-amber-950/90 border-amber-400 text-amber-200 animate-pulse'
+              : 'bg-[#090d16]/90 border-white/14 text-white hover:border-white/30'
           }`}
           title={t('player.sleepHudTitle')}
         >
           <Moon className={`w-3.5 h-3.5 shrink-0 ${isWarning ? 'text-amber-300' : 'text-[var(--tv-accent)]'}`} />
-          <span className="text-[0.625rem] uppercase font-bold text-zinc-400 tracking-wider shrink-0">
-            {t('player.sleepLabel')}
-          </span>
-          <span className="font-mono text-xs font-black text-white shrink-0">{formatRemaining(remainingSeconds)}</span>
+          <span className="font-mono text-xs font-bold text-white shrink-0">{formatRemaining(remainingSeconds)}</span>
         </button>
       </div>
 

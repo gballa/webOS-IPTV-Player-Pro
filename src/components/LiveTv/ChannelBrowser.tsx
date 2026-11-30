@@ -1,13 +1,12 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { Channel, Program, AppSettings } from '../../types/iptv';
+import { Channel, Program, AppSettings, PlaylistSource } from '../../types/iptv';
+import { DnsService } from '../../services/DnsService';
+import { JsonPortalService } from '../../services/JsonPortalService';
 import { VirtualList } from '../Common/VirtualList';
 import {
-  Search,
   Heart,
   Clock,
-  Play,
   Radio,
-  Eye,
   Volume2,
   VolumeX,
   Maximize2,
@@ -15,16 +14,20 @@ import {
   Sparkles,
   Lock,
   Globe,
-  Film,
   Music,
   Compass,
   Activity,
   Gauge,
-  Tv,
   X,
   LayoutGrid,
   ChevronRight,
 } from 'lucide-react';
+import {
+  TvLiveIcon,
+  TvMoviesIcon,
+  TvFavoritesIcon,
+  TvSearchIcon,
+} from '../Common/TvAppIcons';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { NumberOverlay } from '../Player/NumberOverlay';
 import { PinEntryModal } from '../Common/PinEntryModal';
@@ -33,6 +36,7 @@ import { useTranslation } from '../../i18n';
 
 export interface ChannelBrowserProps {
   channels: Channel[];
+  playlists?: PlaylistSource[];
   programs: Program[];
   favoriteIds: string[];
   recentIds: string[];
@@ -94,10 +98,9 @@ export function getChannelTechSpecs(ch: Channel) {
 export function getCategoryIcon(group: string, isSelected: boolean) {
   if (group === 'FAVORITES') {
     return (
-      <Heart
-        className={`w-5 h-5 shrink-0 ${
-          isSelected ? 'fill-white text-white' : 'fill-rose-500 text-rose-500'
-        }`}
+      <TvFavoritesIcon
+        className={`w-5 h-5 shrink-0 ${isSelected ? 'text-white' : 'text-rose-500'
+          }`}
       />
     );
   }
@@ -105,10 +108,10 @@ export function getCategoryIcon(group: string, isSelected: boolean) {
     return <Clock className="w-5 h-5 shrink-0 text-cyan-300" />;
   }
   if (group === 'ALL') {
-    return <Tv className="w-5 h-5 shrink-0 text-amber-400" />;
+    return <TvLiveIcon className="w-5 h-5 shrink-0 text-amber-400" />;
   }
   if (group === 'SEARCH') {
-    return <Search className="w-5 h-5 shrink-0 text-purple-400" />;
+    return <TvSearchIcon className="w-5 h-5 shrink-0 text-purple-400" />;
   }
 
   const lower = group.toLowerCase();
@@ -122,7 +125,7 @@ export function getCategoryIcon(group: string, isSelected: boolean) {
     return <Sparkles className="w-5 h-5 shrink-0 text-amber-300" />;
   }
   if (lower.includes('movie') || lower.includes('cinema') || lower.includes('film') || lower.includes('vod') || lower.includes('series')) {
-    return <Film className="w-5 h-5 shrink-0 text-rose-400" />;
+    return <TvMoviesIcon className="w-5 h-5 shrink-0 text-rose-400" />;
   }
   if (lower.includes('sci') || lower.includes('nat') || lower.includes('geo') || lower.includes('docu') || lower.includes('space')) {
     return <Compass className="w-5 h-5 shrink-0 text-teal-300" />;
@@ -137,10 +140,90 @@ export function getCategoryIcon(group: string, isSelected: boolean) {
   return <Layers className="w-5 h-5 shrink-0 text-zinc-400" />;
 }
 
-type LiveTvPane = 'categories' | 'channels' | 'epg' | 'days';
+type LiveTvPane = 'categories' | 'channels' | 'epg';
+type ChannelSortMode = 'num' | 'name' | 'quality';
+
+interface ChannelBrowserSessionState {
+  selectedGroup: string;
+  sortBy: ChannelSortMode;
+  searchQuery: string;
+  isSearchOpen: boolean;
+  unlockedCategories: string[];
+}
+
+let savedChannelBrowserState: ChannelBrowserSessionState = {
+  selectedGroup: 'ALL',
+  sortBy: 'num',
+  searchQuery: '',
+  isSearchOpen: false,
+  unlockedCategories: [],
+};
+
+function checkCategoryLocked(
+  groupName: string | undefined,
+  settings: AppSettings | undefined,
+  unlocked: Set<string>
+): boolean {
+  if (!settings?.parentalControlActive || !groupName) return false;
+  if (unlocked.has(groupName)) return false;
+  const lockedList = Array.isArray(settings?.lockedCategories) ? settings.lockedCategories : [];
+  const target = groupName.toLowerCase();
+  return lockedList.some((k) => typeof k === 'string' && target.includes(k.toLowerCase()));
+}
+
+function filterAndSortChannelList(params: {
+  channels: Channel[];
+  selectedGroup: string;
+  favSet: Set<string>;
+  query: string;
+  sortBy: ChannelSortMode;
+  settings?: AppSettings;
+  unlocked: Set<string>;
+}): Channel[] {
+  const { channels, selectedGroup, favSet, query, sortBy, settings, unlocked } = params;
+  const q = query.trim().toLowerCase();
+  const hasSearch = q.length > 0;
+  const hideLocked = Boolean(settings?.parentalControlActive && settings?.hideLockedContent);
+
+  const list = channels.filter((ch) => {
+    if (hideLocked && checkCategoryLocked(ch.group, settings, unlocked)) {
+      return false;
+    }
+
+    if (selectedGroup === 'FAVORITES') {
+      if (!favSet.has(ch.id)) return false;
+    } else if (selectedGroup === 'SEARCH') {
+      // Show search results in SEARCH mode
+    } else if (selectedGroup !== 'ALL') {
+      if (ch.group !== selectedGroup) return false;
+    }
+
+    if (hasSearch) {
+      return (
+        ch.name.toLowerCase().includes(q) ||
+        ch.num.toString().includes(q) ||
+        ch.group.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  if (sortBy === 'name') {
+    return [...list].sort((a, b) => a.name.localeCompare(b.name));
+  }
+  if (sortBy === 'quality') {
+    return [...list].sort((a, b) => {
+      const scoreA = (a.resolution === '4K' ? 2 : 1) + (a.hdr && a.hdr !== 'SDR' ? 1 : 0);
+      const scoreB = (b.resolution === '4K' ? 2 : 1) + (b.hdr && b.hdr !== 'SDR' ? 1 : 0);
+      return scoreB - scoreA;
+    });
+  }
+  return [...list].sort((a, b) => a.num - b.num);
+}
 
 export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   channels,
+  playlists,
   programs,
   favoriteIds,
   recentIds,
@@ -152,26 +235,84 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   onOpenFullscreen,
   onBackToHome,
 }) => {
-  const { t, locale, formatDate, formatTime, formatNumber } = useTranslation();
-  // Navigation State Machine across 4 Columns
+  const { t, formatTime, formatNumber } = useTranslation();
+
+  // Compute restored session state & exact index of `currentChannel` synchronously on mount
+  const initialHydrated = useMemo(() => {
+    const initialUnlocked = new Set<string>(savedChannelBrowserState.unlockedCategories);
+    const initialFavSet = new Set<string>(favoriteIds);
+    const savedSort = savedChannelBrowserState.sortBy;
+
+    const candidateWithSavedFilter = filterAndSortChannelList({
+      channels,
+      selectedGroup: savedChannelBrowserState.selectedGroup,
+      favSet: initialFavSet,
+      query: savedChannelBrowserState.searchQuery,
+      sortBy: savedSort,
+      settings,
+      unlocked: initialUnlocked,
+    });
+
+    const idxInSaved = currentChannel
+      ? candidateWithSavedFilter.findIndex((c) => c.id === currentChannel.id)
+      : -1;
+
+    if (idxInSaved >= 0) {
+      return {
+        selectedGroup: savedChannelBrowserState.selectedGroup,
+        sortBy: savedSort,
+        searchQuery: savedChannelBrowserState.searchQuery,
+        isSearchOpen: savedChannelBrowserState.isSearchOpen,
+        focusedIndex: idxInSaved,
+        unlocked: initialUnlocked,
+      };
+    }
+
+    const allFiltered = filterAndSortChannelList({
+      channels,
+      selectedGroup: 'ALL',
+      favSet: initialFavSet,
+      query: '',
+      sortBy: savedSort,
+      settings,
+      unlocked: initialUnlocked,
+    });
+    const idxInAll = currentChannel
+      ? allFiltered.findIndex((c) => c.id === currentChannel.id)
+      : -1;
+
+    return {
+      selectedGroup: 'ALL',
+      sortBy: savedSort,
+      searchQuery: '',
+      isSearchOpen: false,
+      focusedIndex: idxInAll >= 0 ? idxInAll : 0,
+      unlocked: initialUnlocked,
+    };
+    // Intentionally evaluated once on mount to restore cursor to the clicked/active channel
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Navigation State Machine across 3 Columns
   const [activePane, setActivePane] = useState<LiveTvPane>('channels');
-  const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
-  const [groupIndex, setGroupIndex] = useState(0);
-  const [focusedIndex, setFocusedIndex] = useState(0);
+  const [selectedGroup, setSelectedGroup] = useState<string>(() => initialHydrated.selectedGroup);
+  const [groupIndex, setGroupIndex] = useState<number>(0);
+  const [focusedIndex, setFocusedIndex] = useState<number>(() => initialHydrated.focusedIndex);
   const [epgIndex, setEpgIndex] = useState(0);
-  const [selectedDayOffset, setSelectedDayOffset] = useState(0);
-  const [dayIndex, setDayIndex] = useState(0);
 
   // Search & Filter State
-  const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [sortBy, setSortBy] = useState<'num' | 'name' | 'quality'>('num');
+  const [searchQuery, setSearchQuery] = useState<string>(() => initialHydrated.searchQuery);
+  const [debouncedSearch, setDebouncedSearch] = useState<string>(() => initialHydrated.searchQuery);
+  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(() => initialHydrated.isSearchOpen);
+  const [sortBy, setSortBy] = useState<ChannelSortMode>(() => initialHydrated.sortBy);
   const [sortToast, setSortToast] = useState<string | null>(null);
+  const sortToastTimerRef = useRef<any>(null);
 
   // Live Preview & Media State
   const [previewMuted, setPreviewMuted] = useState(true);
-  const [viewportHeight, setViewportHeight] = useState(680);
+  const [viewportHeight, setViewportHeight] = useState(() =>
+    typeof window !== 'undefined' ? Math.max(480, window.innerHeight - 150) : 680
+  );
   const [rootFs, setRootFs] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       const fs = parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -183,83 +324,57 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const categoryItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const epgItemRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const dayItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  // Clear stale DOM button focus rings when Live TV mounts so our 4-pane cursor owns focus
+  // Clear stale DOM button focus rings when Live TV mounts so our 3-pane cursor owns focus
   useEffect(() => {
     globalRemote.clearVisualFocus();
   }, []);
 
-  // Keep focused items scrolled into view instantaneously in Categories, EPG, and Days panes
+  // Keep focused items scrolled into view instantaneously in Categories and EPG panes
   useEffect(() => {
     if (activePane === 'categories') {
       categoryItemRefs.current[groupIndex]?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
     } else if (activePane === 'epg') {
       epgItemRefs.current[epgIndex]?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
-    } else if (activePane === 'days') {
-      dayItemRefs.current[dayIndex]?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
     }
-  }, [activePane, groupIndex, epgIndex, dayIndex]);
+  }, [activePane, groupIndex, epgIndex]);
 
   // Remote Number Dialing State
   const [dialBuffer, setDialBuffer] = useState('');
   const dialTimeoutRef = useRef<any>(null);
 
   // Parental Security Lock State
-  const [unlockedCategories, setUnlockedCategories] = useState<Set<string>>(new Set());
+  const [unlockedCategories, setUnlockedCategories] = useState<Set<string>>(
+    () => initialHydrated.unlocked
+  );
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pendingLockTarget, setPendingLockTarget] = useState<string | null>(null);
 
-  // Top Clock & Calendar State for Column 4 (updated every 15s)
-  const [currentTime, setCurrentTime] = useState(() => new Date());
+  // Persist browsing session so returning from VideoPlayer restores exact category, sort & unlocked state
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(new Date()), 15000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const clockStr = useMemo(() => {
-    return formatTime(currentTime);
-  }, [currentTime, formatTime, locale]);
-
-  const dateStr = useMemo(() => {
-    return formatDate(currentTime, { day: '2-digit', month: '2-digit', year: 'numeric' });
-  }, [currentTime, formatDate, locale]);
-
-  // Generate 7-day selector array starting from today
-  const dayPills = useMemo(() => {
-    const pills = [];
-    const now = new Date();
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
-      const dayNum = d.getDate();
-      const weekday = formatDate(d, { weekday: 'short' }).toUpperCase();
-      pills.push({
-        offset: i,
-        dayNum,
-        weekday,
-        label: `${dayNum} ${weekday}`,
-      });
-    }
-    return pills;
-  }, [currentTime, formatDate, locale]);
+    savedChannelBrowserState = {
+      selectedGroup,
+      sortBy,
+      searchQuery,
+      isSearchOpen,
+      unlockedCategories: Array.from(unlockedCategories),
+    };
+  }, [selectedGroup, sortBy, searchQuery, isSearchOpen, unlockedCategories]);
 
   // Check if a category is protected by Parental Controls
   const isCategoryLocked = useCallback(
-    (groupName?: string) => {
-      if (!settings?.parentalControlActive || !groupName) return false;
-      if (unlockedCategories.has(groupName)) return false;
-      const lockedList = Array.isArray(settings?.lockedCategories) ? settings.lockedCategories : [];
-      const target = groupName.toLowerCase();
-      return lockedList.some((k) => typeof k === 'string' && target.includes(k.toLowerCase()));
-    },
-    [settings?.parentalControlActive, settings?.lockedCategories, unlockedCategories]
+    (groupName?: string) => checkCategoryLocked(groupName, settings, unlockedCategories),
+    [settings, unlockedCategories]
   );
 
-  // Cleanup remote dial timer on unmount
+  // Cleanup remote dial & sort toast timers on unmount
   useEffect(() => {
     return () => {
       if (dialTimeoutRef.current) {
         clearTimeout(dialTimeoutRef.current);
+      }
+      if (sortToastTimerRef.current) {
+        clearTimeout(sortToastTimerRef.current);
       }
     };
   }, []);
@@ -291,14 +406,15 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Debounce search input for 10,000+ channel catalogs
+  // Debounce search input for 10,000+ channel catalogs (skip when unchanged so mount never resets focusedIndex!)
   useEffect(() => {
+    if (searchQuery === debouncedSearch) return;
     const timer = setTimeout(() => {
       setDebouncedSearch(searchQuery);
       setFocusedIndex(0);
     }, 150);
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, debouncedSearch]);
 
   // Fast O(1) lookup sets
   const favSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
@@ -330,60 +446,37 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     };
   }, [channels, favoriteIds.length, settings?.parentalControlActive, settings?.hideLockedContent, isCategoryLocked]);
 
-  // Keep selectedGroup valid
+  // Keep selectedGroup valid and keep groupIndex aligned when restoring category on mount
   useEffect(() => {
-    if (!categoryList.includes(selectedGroup)) {
+    const activeIdx = categoryList.indexOf(selectedGroup);
+    if (activeIdx === -1) {
       setSelectedGroup('ALL');
       setGroupIndex(0);
       setFocusedIndex(0);
+    } else {
+      setGroupIndex(activeIdx);
+      categoryItemRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
     }
   }, [categoryList, selectedGroup]);
 
   // Filtered & sorted channel list
-  const filteredChannels = useMemo(() => {
-    const q = debouncedSearch.trim().toLowerCase();
-    const hasSearch = q.length > 0;
-    const hideLocked = Boolean(settings?.parentalControlActive && settings?.hideLockedContent);
-
-    const list = channels.filter((ch) => {
-      if (hideLocked && isCategoryLocked(ch.group)) {
-        return false;
-      }
-
-      if (selectedGroup === 'FAVORITES') {
-        if (!favSet.has(ch.id)) return false;
-      } else if (selectedGroup === 'SEARCH') {
-        // Show debounced search results in SEARCH mode
-      } else if (selectedGroup !== 'ALL') {
-        if (ch.group !== selectedGroup) return false;
-      }
-
-      if (hasSearch) {
-        return (
-          ch.name.toLowerCase().includes(q) ||
-          ch.num.toString().includes(q) ||
-          ch.group.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-
-    if (sortBy === 'name') {
-      return [...list].sort((a, b) => a.name.localeCompare(b.name));
-    }
-    if (sortBy === 'quality') {
-      return [...list].sort((a, b) => {
-        const scoreA = (a.resolution === '4K' ? 2 : 1) + (a.hdr && a.hdr !== 'SDR' ? 1 : 0);
-        const scoreB = (b.resolution === '4K' ? 2 : 1) + (b.hdr && b.hdr !== 'SDR' ? 1 : 0);
-        return scoreB - scoreA;
-      });
-    }
-    return [...list].sort((a, b) => a.num - b.num);
-  }, [channels, selectedGroup, favSet, debouncedSearch, sortBy, settings?.parentalControlActive, settings?.hideLockedContent, isCategoryLocked]);
+  const filteredChannels = useMemo(
+    () =>
+      filterAndSortChannelList({
+        channels,
+        selectedGroup,
+        favSet,
+        query: debouncedSearch,
+        sortBy,
+        settings,
+        unlocked: unlockedCategories,
+      }),
+    [channels, selectedGroup, favSet, debouncedSearch, sortBy, settings, unlockedCategories]
+  );
 
   const focusedChannel = filteredChannels[focusedIndex] || channels[0] || currentChannel;
 
-  // 300ms Debounced Preview Video Player Update
+  // 300ms Debounced Preview Video Player Update (routes through DnsService proxy when headers/wrappers exist)
   useEffect(() => {
     if (!showLivePreview || !focusedChannel) return;
 
@@ -395,22 +488,58 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       return;
     }
 
-    const timer = setTimeout(() => {
-      if (previewVideoRef.current && focusedChannel.streamUrl) {
-        previewVideoRef.current.src = focusedChannel.streamUrl;
-        previewVideoRef.current.play().catch(() => {});
+    const offlinePatterns = settings?.proxyTransport?.offlinePlaceholderPatterns || [
+      'SINJALIMUNGON.ts',
+      'offline.ts',
+    ];
+    const lowerPreviewUrl = (focusedChannel.streamUrl || '').toLowerCase();
+    if (offlinePatterns.some((p) => p && lowerPreviewUrl.includes(p.toLowerCase()))) {
+      if (previewVideoRef.current) {
+        previewVideoRef.current.removeAttribute('src');
+        previewVideoRef.current.load();
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (!previewVideoRef.current || !focusedChannel.streamUrl) return;
+      const effectiveHeaders = JsonPortalService.resolveEffectiveChannelHeaders(
+        focusedChannel,
+        playlists
+      );
+      let targetUrl = focusedChannel.streamUrl;
+      try {
+        targetUrl = await DnsService.resolveStreamUrl(focusedChannel.streamUrl, effectiveHeaders);
+      } catch {
+        targetUrl = focusedChannel.streamUrl;
+      }
+      if (!cancelled && previewVideoRef.current) {
+        previewVideoRef.current.src = targetUrl;
+        previewVideoRef.current.play().catch(() => { });
       }
     }, 300);
 
-    return () => clearTimeout(timer);
-  }, [focusedChannel?.streamUrl, focusedChannel?.group, showLivePreview, isCategoryLocked]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    focusedChannel?.id,
+    focusedChannel?.streamUrl,
+    focusedChannel?.group,
+    playlists,
+    settings?.proxyTransport,
+    showLivePreview,
+    isCategoryLocked,
+  ]);
 
-  // EPG Program Schedule for focusedChannel on selectedDayOffset
+  // EPG Program Schedule for focusedChannel (Today)
   const daySchedule = useMemo(() => {
     if (!focusedChannel) return [];
 
     const now = new Date();
-    const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + selectedDayOffset);
+    const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfDay = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 0, 0, 0).getTime();
     const endOfDay = startOfDay + 86400000;
 
@@ -453,7 +582,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       const isLive = slotStart <= nowTime && slotEnd > nowTime;
       const pad = (n: number) => n.toString().padStart(2, '0');
       return {
-        id: `synth-${focusedChannel.id}-${selectedDayOffset}-${sIdx}`,
+        id: `synth-${focusedChannel.id}-0-${sIdx}`,
         title: `${focusedChannel.name}: ${slot.title}`,
         description: slot.desc,
         startStr: `${pad(slot.startH)}:${pad(slot.startM)}`,
@@ -461,7 +590,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         isLive,
       };
     });
-  }, [focusedChannel, programs, selectedDayOffset, t, formatTime]);
+  }, [focusedChannel, programs, t, formatTime]);
 
   // Channel Technical Stream Specifications
   const focusedTech = useMemo(() => {
@@ -503,16 +632,33 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     [filteredChannels, channels, tuneChannel]
   );
 
-  // Cycle Sort Handler
+  // Cycle Sort Handler (retains focus on the currently highlighted channel across sort changes)
   const triggerSortCycle = useCallback(() => {
+    const activeId = navStateRef.current.focusedChannel?.id;
     setSortBy((prev) => {
       const next = prev === 'num' ? 'name' : prev === 'name' ? 'quality' : 'num';
       const label = next === 'num' ? t('live.sortChannelNum') : next === 'name' ? t('live.sortNameAsc') : t('live.sortUhd4k');
       setSortToast(t('live.sortedBy', { mode: label }));
-      setTimeout(() => setSortToast(null), 1800);
+      clearTimeout(sortToastTimerRef.current);
+      sortToastTimerRef.current = setTimeout(() => setSortToast(null), 1800);
+      if (activeId) {
+        const reordered = filterAndSortChannelList({
+          channels: navStateRef.current.channels,
+          selectedGroup: navStateRef.current.selectedGroup,
+          favSet,
+          query: debouncedSearch,
+          sortBy: next,
+          settings,
+          unlocked: unlockedCategories,
+        });
+        const newIdx = reordered.findIndex((c) => c.id === activeId);
+        if (newIdx >= 0) {
+          setFocusedIndex(newIdx);
+        }
+      }
       return next;
     });
-  }, [t]);
+  }, [t, favSet, debouncedSearch, settings, unlockedCategories]);
 
   // Keep indices safely clamped whenever filtered datasets change
   useEffect(() => {
@@ -534,7 +680,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     groupIndex,
     focusedIndex,
     epgIndex,
-    dayIndex,
     categoryList,
     filteredChannels,
     dayScheduleLen: daySchedule.length,
@@ -557,7 +702,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     groupIndex,
     focusedIndex,
     epgIndex,
-    dayIndex,
     categoryList,
     filteredChannels,
     dayScheduleLen: daySchedule.length,
@@ -644,9 +788,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
 
         case 'LEFT':
           globalRemote.clearVisualFocus();
-          if (s.activePane === 'days') {
-            setActivePane('epg');
-          } else if (s.activePane === 'epg') {
+          if (s.activePane === 'epg') {
             setActivePane('channels');
           } else if (s.activePane === 'channels') {
             const activeCatIdx = s.categoryList.indexOf(s.selectedGroup);
@@ -669,8 +811,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             }
           } else if (s.activePane === 'channels') {
             setActivePane('epg');
-          } else if (s.activePane === 'epg') {
-            setActivePane('days');
           }
           event.stopDefaultNavigation?.();
           break;
@@ -685,10 +825,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             setFocusedIndex((prev) => Math.max(0, prev - 1));
           } else if (s.activePane === 'epg') {
             setEpgIndex((prev) => Math.max(0, prev - 1));
-          } else if (s.activePane === 'days') {
-            const nextDay = Math.max(0, s.dayIndex - 1);
-            setDayIndex(nextDay);
-            setSelectedDayOffset(nextDay);
           }
           break;
 
@@ -701,10 +837,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             setFocusedIndex((prev) => Math.min(Math.max(0, s.filteredChannels.length - 1), prev + 1));
           } else if (s.activePane === 'epg') {
             setEpgIndex((prev) => Math.min(Math.max(0, s.dayScheduleLen - 1), prev + 1));
-          } else if (s.activePane === 'days') {
-            const nextDay = Math.min(6, s.dayIndex + 1);
-            setDayIndex(nextDay);
-            setSelectedDayOffset(nextDay);
           }
           break;
 
@@ -753,9 +885,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             if (s.focusedChannel) {
               s.tuneChannel(s.focusedChannel);
             }
-          } else if (s.activePane === 'days') {
-            setSelectedDayOffset(s.dayIndex);
-            setActivePane('epg');
           }
           break;
 
@@ -862,25 +991,22 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           ========================================================================= */}
       <div
         data-tv-pane="categories"
-        className={`w-[22%] min-w-[15.5rem] max-w-[20rem] shrink-0 bg-[#0e111a] flex flex-col overflow-hidden transition-colors border-r ${
-          activePane === 'categories' ? 'border-r-2 border-[var(--tv-accent)]/70' : 'border-white/10'
-        }`}
+        className={`w-[28%] min-w-[18rem] max-w-[27rem] shrink-0 bg-[#0e111a] flex flex-col overflow-hidden transition-colors border-r ${activePane === 'categories' ? 'border-r-2 border-[var(--tv-accent)]/70' : 'border-white/10'
+          }`}
       >
         {/* Top Active Category Header Pill */}
         <div
-          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${
-            activePane === 'categories'
-              ? 'bg-purple-600/20 border-[var(--tv-accent)]/50'
-              : 'border-white/10'
-          }`}
+          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${activePane === 'categories'
+            ? 'bg-purple-600/20 border-[var(--tv-accent)]/50'
+            : 'border-white/10'
+            }`}
         >
           <div className="flex items-center space-x-2.5 truncate min-w-0">
             <div
-              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
-                activePane === 'categories'
-                  ? 'bg-[var(--tv-accent)] text-black border-white'
-                  : 'bg-[#181d2a] border-white/10 text-purple-400'
-              }`}
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${activePane === 'categories'
+                ? 'bg-[var(--tv-accent)] text-black border-white'
+                : 'bg-[#181d2a] border-white/10 text-purple-400'
+                }`}
             >
               <LayoutGrid className="w-4 h-4" />
             </div>
@@ -888,10 +1014,10 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               {selectedGroup === 'ALL'
                 ? t('live.allChannels')
                 : selectedGroup === 'FAVORITES'
-                ? t('live.favorites')
-                : selectedGroup === 'SEARCH'
-                ? t('common.search')
-                : selectedGroup}
+                  ? t('live.favorites')
+                  : selectedGroup === 'SEARCH'
+                    ? t('common.search')
+                    : selectedGroup}
             </span>
           </div>
           <span className="text-xs sm:text-sm px-2.5 py-0.5 rounded-md bg-white/10 text-zinc-200 font-mono font-bold shrink-0">
@@ -903,7 +1029,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         {(isSearchOpen || searchQuery) && (
           <div className="p-2.5 bg-[#121622] border-b border-white/10 shrink-0">
             <div className="relative flex items-center">
-              <Search className="w-4 h-4 text-zinc-400 absolute left-3 pointer-events-none" />
+              <TvSearchIcon className="w-4 h-4 text-zinc-400 absolute left-3 pointer-events-none" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -976,21 +1102,20 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                       ? 'linear-gradient(90deg, #7c3aed 0%, #ec4899 100%)'
                       : 'var(--tv-accent)'
                     : isSelected
-                    ? 'linear-gradient(90deg, #6d28d9 0%, #db2777 100%)'
-                    : undefined,
+                      ? 'linear-gradient(90deg, #6d28d9 0%, #db2777 100%)'
+                      : undefined,
                   boxShadow: isFocused
                     ? '0 0 0 3px #ffffff, 0 0 14px var(--tv-accent-glow)'
                     : undefined,
                 }}
-                className={`w-full min-h-[3.35rem] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between transition-colors duration-75 cursor-pointer border relative ${
-                  isFocused
-                    ? isSelected
-                      ? 'border-white text-white font-black z-10'
-                      : 'border-white text-black font-black z-10'
-                    : isSelected
+                className={`w-full min-h-[3.35rem] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between transition-colors duration-75 cursor-pointer border relative ${isFocused
+                  ? isSelected
+                    ? 'border-white text-white font-black z-10'
+                    : 'border-white text-black font-black z-10'
+                  : isSelected
                     ? 'border-transparent text-white font-black shadow-md'
                     : 'bg-[#171b26] border-white/10 text-zinc-200 hover:border-white/30 hover:text-white'
-                }`}
+                  }`}
               >
                 <div className="flex items-center space-x-2.5 truncate min-w-0 pr-1.5 flex-1">
                   {isFocused && (
@@ -1001,9 +1126,8 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                   {getCategoryIcon(cat, isSelected && !isFocused ? true : isFocused && !isSelected ? false : isSelected)}
                   {locked && (
                     <Lock
-                      className={`w-4 h-4 shrink-0 ${
-                        isFocused && !isSelected ? 'text-black' : 'text-amber-400'
-                      }`}
+                      className={`w-4 h-4 shrink-0 ${isFocused && !isSelected ? 'text-black' : 'text-amber-400'
+                        }`}
                     />
                   )}
                   <span className="truncate min-w-0 text-sm sm:text-base font-bold">
@@ -1013,24 +1137,22 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 <div className="flex items-center space-x-1.5 shrink-0">
                   {locked && (
                     <span
-                      className={`text-xs px-1.5 py-0.5 rounded font-black ${
-                        isFocused && !isSelected
-                          ? 'bg-black/20 text-black'
-                          : 'bg-amber-500/25 text-amber-300'
-                      }`}
+                      className={`text-xs px-1.5 py-0.5 rounded font-black ${isFocused && !isSelected
+                        ? 'bg-black/20 text-black'
+                        : 'bg-amber-500/25 text-amber-300'
+                        }`}
                     >
                       PIN
                     </span>
                   )}
                   {cat !== 'SEARCH' && (
                     <span
-                      className={`text-xs sm:text-sm px-2 py-0.5 rounded font-mono font-bold ${
-                        isFocused && !isSelected
-                          ? 'bg-black/20 text-black'
-                          : isSelected
+                      className={`text-xs sm:text-sm px-2 py-0.5 rounded font-mono font-bold ${isFocused && !isSelected
+                        ? 'bg-black/20 text-black'
+                        : isSelected
                           ? 'bg-black/30 text-white'
                           : 'bg-black/40 text-zinc-300'
-                      }`}
+                        }`}
                     >
                       {formatNumber(count)}
                     </span>
@@ -1063,17 +1185,15 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           ========================================================================= */}
       <div
         data-tv-pane="channels"
-        className={`w-[32%] min-w-[20rem] max-w-[27rem] shrink-0 bg-[#0c0f17] flex flex-col overflow-hidden transition-colors border-r ${
-          activePane === 'channels' ? 'border-r-2 border-amber-400/70' : 'border-white/10'
-        }`}
+        className={`w-[32%] min-w-[22rem] max-w-[27rem] shrink-0 bg-[#0c0f17] flex flex-col overflow-hidden transition-colors border-r ${activePane === 'channels' ? 'border-r-2 border-amber-400/70' : 'border-white/10'
+          }`}
       >
         {/* Header Bar */}
         <div
-          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${
-            activePane === 'channels'
-              ? 'bg-amber-500/15 border-amber-400/50'
-              : 'border-white/10'
-          }`}
+          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${activePane === 'channels'
+            ? 'bg-amber-500/15 border-amber-400/50'
+            : 'border-white/10'
+            }`}
         >
           <div className="flex items-center space-x-2.5 truncate min-w-0">
             {activePane === 'channels' && (
@@ -1138,15 +1258,14 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                           ? '0 0 0 2px #ffffff, 0 4px 14px rgba(245, 158, 11, 0.35)'
                           : undefined,
                       }}
-                      className={`w-full h-full rounded-xl px-3.5 flex items-center justify-between cursor-pointer border select-none transition-none min-w-0 ${
-                        isFocused
-                          ? 'border-white text-black font-black shadow-lg'
-                          : isParked
+                      className={`w-full h-full rounded-xl px-3.5 flex items-center justify-between cursor-pointer border select-none transition-none min-w-0 ${isFocused
+                        ? 'border-white text-black font-black shadow-lg'
+                        : isParked
                           ? 'bg-amber-500/15 border-2 border-amber-400/75 text-white'
                           : isCurrent
-                          ? 'bg-amber-500/10 border-amber-500/40 text-white'
-                          : 'bg-[#151924] border-white/10 text-zinc-200 hover:border-white/25 hover:bg-[#1c2232]'
-                      }`}
+                            ? 'bg-amber-500/10 border-amber-500/40 text-white'
+                            : 'bg-[#151924] border-white/10 text-zinc-200 hover:border-white/25 hover:bg-[#1c2232]'
+                        }`}
                     >
                       {/* Left: Cursor Arrow + Number + Logo + Name */}
                       <div className="flex items-center space-x-2.5 min-w-0 flex-1 pr-2">
@@ -1154,17 +1273,15 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                           <ChevronRight className="w-4 h-4 text-black shrink-0" />
                         )}
                         <span
-                          className={`w-10 font-mono text-sm sm:text-base font-black text-right shrink-0 ${
-                            isFocused ? 'text-black' : 'text-amber-400'
-                          }`}
+                          className={`w-10 font-mono text-sm sm:text-base font-black text-right shrink-0 ${isFocused ? 'text-black' : 'text-amber-400'
+                            }`}
                         >
                           {ch.num || idx + 1}
                         </span>
                         <ChannelLogo channelName={ch.name} logoUrl={ch.logo} size="md" />
                         <span
-                          className={`truncate min-w-0 text-sm sm:text-base font-bold flex-1 ${
-                            isFocused ? 'text-black font-black' : 'text-white'
-                          }`}
+                          className={`truncate min-w-0 text-sm sm:text-base font-bold flex-1 ${isFocused ? 'text-black font-black' : 'text-white'
+                            }`}
                         >
                           {ch.name}
                         </span>
@@ -1174,9 +1291,8 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                       <div className="flex items-center space-x-1.5 shrink-0">
                         {isLocked && (
                           <span
-                            className={`flex items-center space-x-1 text-xs px-1.5 py-0.5 rounded font-black ${
-                              isFocused ? 'bg-black/20 text-black' : 'bg-amber-500/20 text-amber-300'
-                            }`}
+                            className={`flex items-center space-x-1 text-xs px-1.5 py-0.5 rounded font-black ${isFocused ? 'bg-black/20 text-black' : 'bg-amber-500/20 text-amber-300'
+                              }`}
                           >
                             <Lock className="w-3 h-3" />
                             <span>{t('common.lock')}</span>
@@ -1184,18 +1300,16 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                         )}
                         {ch.resolution === '4K' && (
                           <span
-                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
-                              isFocused ? 'bg-black text-amber-300' : 'bg-purple-600/30 text-purple-300 border border-purple-500/40'
-                            }`}
+                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${isFocused ? 'bg-black text-amber-300' : 'bg-purple-600/30 text-purple-300 border border-purple-500/40'
+                              }`}
                           >
                             {t('common.uhd4k')}
                           </span>
                         )}
                         {ch.catchupDays && ch.catchupDays > 0 ? (
                           <span
-                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
-                              isFocused ? 'bg-black text-rose-300' : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                            }`}
+                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${isFocused ? 'bg-black text-rose-300' : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                              }`}
                           >
                             {t('common.rec')}
                           </span>
@@ -1210,15 +1324,14 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                           title="Toggle Favorite (Yellow)"
                         >
                           <Heart
-                            className={`w-4 h-4 ${
-                              isFav
-                                ? isFocused
-                                  ? 'fill-black text-black'
-                                  : 'fill-rose-500 text-rose-500'
-                                : isFocused
+                            className={`w-4 h-4 ${isFav
+                              ? isFocused
+                                ? 'fill-black text-black'
+                                : 'fill-rose-500 text-rose-500'
+                              : isFocused
                                 ? 'text-black/60 hover:text-black'
                                 : 'text-zinc-500 hover:text-zinc-300'
-                            }`}
+                              }`}
                           />
                         </button>
                       </div>
@@ -1260,11 +1373,10 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 if (activeCatIdx >= 0) setGroupIndex(activeCatIdx);
                 setActivePane('categories');
               }}
-              className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                activePane === 'categories'
-                  ? 'bg-emerald-500/20 border-emerald-400 text-white'
-                  : 'bg-[#161a26] border-white/10 hover:border-white/30 text-zinc-200'
-              }`}
+              className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border text-xs sm:text-sm font-bold transition-all cursor-pointer ${activePane === 'categories'
+                ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                : 'bg-[#161a26] border-white/10 hover:border-white/30 text-zinc-200'
+                }`}
             >
               <span className="w-3 h-3 rounded-full bg-emerald-400 shrink-0" />
               <span className="truncate">{t('live.categoryKey')}</span>
@@ -1406,7 +1518,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             <span className="truncate">{t('live.programSchedule')}</span>
           </div>
           <span className="text-xs sm:text-sm font-mono text-zinc-300 font-bold shrink-0">
-            {selectedDayOffset === 0 ? t('live.today') : t('live.dayOffset', { n: selectedDayOffset })}
+            {t('live.today')}
           </span>
         </div>
 
@@ -1431,13 +1543,12 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                     ? '0 0 0 2px #ffffff, 0 0 12px var(--tv-accent-glow)'
                     : undefined,
                 }}
-                className={`px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-2 transition-all cursor-pointer border ${
-                  isEpgFocused
-                    ? 'bg-purple-600/35 border-white text-white'
-                    : prog.isLive
+                className={`px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-2 transition-all cursor-pointer border ${isEpgFocused
+                  ? 'bg-purple-600/35 border-white text-white'
+                  : prog.isLive
                     ? 'bg-[#181c2a] border-purple-500/40 text-white'
                     : 'bg-[#121520] border-white/5 text-zinc-300 hover:bg-[#181c2a]'
-                }`}
+                  }`}
               >
                 <div className="flex items-center space-x-2 truncate min-w-0 flex-1 pr-2">
                   {isEpgFocused && (
@@ -1471,82 +1582,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         </div>
       </div>
 
-      {/* =========================================================================
-          COLUMN 4: Far-Right Day Selector Rail (w-[8.25rem], #0c0f17)
-          ========================================================================= */}
-      <div
-        data-tv-pane="days"
-        className={`w-[8.25rem] shrink-0 bg-[#0c0f17] flex flex-col items-center justify-between py-3 px-2.5 transition-colors border-l ${
-          activePane === 'days' ? 'border-l-2 border-pink-400/75' : 'border-white/10'
-        }`}
-      >
-        {/* Top Date & Digital Clock */}
-        <div className="w-full flex flex-col items-center shrink-0">
-          <div className="px-2 py-1.5 rounded-lg bg-[#151926] border border-white/10 text-xs sm:text-sm font-mono font-bold text-zinc-200 text-center w-full mb-1.5 truncate">
-            {dateStr}
-          </div>
-          <div className="text-base sm:text-lg font-mono font-black text-white text-center truncate w-full">
-            {clockStr}
-          </div>
-        </div>
-
-        {/* 7 Vertical Day Selector Pills */}
-        <div className="flex-1 flex flex-col justify-around w-full py-2 space-y-1.5 overflow-y-auto min-h-0">
-          {dayPills.map((day, idx) => {
-            const isDaySelected = selectedDayOffset === day.offset;
-            const isDayFocused = activePane === 'days' && dayIndex === idx;
-
-            return (
-              <button
-                key={day.offset}
-                type="button"
-                ref={(el) => {
-                  dayItemRefs.current[idx] = el;
-                }}
-                onClick={() => {
-                  globalRemote.clearVisualFocus();
-                  setSelectedDayOffset(day.offset);
-                  setDayIndex(idx);
-                  setActivePane('epg');
-                }}
-                style={{
-                  background: isDaySelected
-                    ? 'linear-gradient(135deg, #6d28d9 0%, #db2777 100%)'
-                    : undefined,
-                  boxShadow: isDayFocused
-                    ? '0 0 0 2px #ffffff, 0 0 12px var(--tv-accent-glow)'
-                    : undefined,
-                }}
-                className={`w-full py-2 px-1.5 rounded-xl text-center text-xs sm:text-sm font-mono transition-all cursor-pointer border truncate ${
-                  isDayFocused
-                    ? 'border-white text-white font-black shadow-lg'
-                    : isDaySelected
-                    ? 'border-transparent text-white font-black shadow-md'
-                    : 'bg-[#151926] text-zinc-300 hover:text-white hover:bg-[#1e2333] border-white/10 font-bold'
-                }`}
-              >
-                <span>{day.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Bottom App Mini Logo Mark */}
-        <div className="shrink-0 flex flex-col items-center justify-center opacity-85 hover:opacity-100 transition-opacity w-full">
-          <img
-            src="./assets/largeIcon.png"
-            alt={t('common.appFullName')}
-            className="w-8 h-8 rounded-md"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).src = './assets/icon.png';
-            }}
-          />
-          <span className="text-[0.65rem] font-mono font-bold text-zinc-400 mt-1 tracking-wider uppercase text-center truncate w-full">
-            {t('common.appName')}
-          </span>
-        </div>
-      </div>
-
       {/* Visual Remote Number Dialing Overlay */}
       <NumberOverlay inputBuffer={dialBuffer} />
 
@@ -1561,6 +1596,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           if (pendingLockTarget) {
             setUnlockedCategories((prev) => new Set([...prev, pendingLockTarget]));
             const targetCh =
+              (focusedChannel && focusedChannel.group === pendingLockTarget ? focusedChannel : null) ||
               filteredChannels.find((c) => c.group === pendingLockTarget) ||
               channels.find((c) => c.group === pendingLockTarget);
             if (targetCh) {

@@ -1,4 +1,4 @@
-import { Channel, VodItem, PlaylistSource } from '../types/iptv';
+import { Channel, VodItem } from '../types/iptv';
 import { DEFAULT_CHANNELS, SAMPLE_VOD } from './DefaultChannels';
 
 const DB_NAME = 'webos_iptv_db_v2';
@@ -93,7 +93,7 @@ export class IndexedDbService {
     }
   }
 
-  static async getChannels(): Promise<Channel[]> {
+  static async getChannels(allowSampleFallback: boolean = false): Promise<Channel[]> {
     try {
       const db = await this.getDb();
       return new Promise<Channel[]>((resolve, reject) => {
@@ -105,13 +105,13 @@ export class IndexedDbService {
           if (Array.isArray(res) && res.length > 0) {
             resolve(res);
           } else {
-            resolve(DEFAULT_CHANNELS);
+            resolve(allowSampleFallback ? DEFAULT_CHANNELS : []);
           }
         };
         req.onerror = () => reject(req.error);
       });
     } catch {
-      return DEFAULT_CHANNELS;
+      return allowSampleFallback ? DEFAULT_CHANNELS : [];
     }
   }
 
@@ -172,7 +172,7 @@ export class IndexedDbService {
     }
   }
 
-  static async getVodMovies(): Promise<VodItem[]> {
+  static async getVodMovies(allowSampleFallback: boolean = false): Promise<VodItem[]> {
     try {
       const db = await this.getDb();
       return new Promise<VodItem[]>((resolve) => {
@@ -184,13 +184,14 @@ export class IndexedDbService {
           if (Array.isArray(res) && res.length > 0) {
             resolve(res);
           } else {
-            resolve(SAMPLE_VOD.filter((v) => v.type === 'movie'));
+            resolve(allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'movie') : []);
           }
         };
-        req.onerror = () => resolve(SAMPLE_VOD.filter((v) => v.type === 'movie'));
+        req.onerror = () =>
+          resolve(allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'movie') : []);
       });
     } catch {
-      return SAMPLE_VOD.filter((v) => v.type === 'movie');
+      return allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'movie') : [];
     }
   }
 
@@ -233,7 +234,7 @@ export class IndexedDbService {
     }
   }
 
-  static async getVodSeries(): Promise<VodItem[]> {
+  static async getVodSeries(allowSampleFallback: boolean = false): Promise<VodItem[]> {
     try {
       const db = await this.getDb();
       return new Promise<VodItem[]>((resolve) => {
@@ -245,20 +246,42 @@ export class IndexedDbService {
           if (Array.isArray(res) && res.length > 0) {
             resolve(res);
           } else {
-            resolve(SAMPLE_VOD.filter((v) => v.type === 'series'));
+            resolve(allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'series') : []);
           }
         };
-        req.onerror = () => resolve(SAMPLE_VOD.filter((v) => v.type === 'series'));
+        req.onerror = () =>
+          resolve(allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'series') : []);
       });
     } catch {
-      return SAMPLE_VOD.filter((v) => v.type === 'series');
+      return allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'series') : [];
+    }
+  }
+
+  /**
+   * Update a single hydrated VOD movie or TV series item in O(1) without rewriting the store
+   */
+  static async putVodItem(item: VodItem): Promise<void> {
+    try {
+      const db = await this.getDb();
+      const storeName = item.type === 'series' ? 'vod_series' : 'vod_movies';
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const store = tx.objectStore(storeName);
+        store.put(item);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (e) {
+      console.warn('[IndexedDbService] Error updating VOD item', e);
     }
   }
 
   /**
    * Get database statistics across all stores
    */
-  static async getStats(): Promise<{ channelsCount: number; moviesCount: number; seriesCount: number }> {
+  static async getStats(
+    allowSampleFallback: boolean = false
+  ): Promise<{ channelsCount: number; moviesCount: number; seriesCount: number }> {
     try {
       const db = await this.getDb();
       const countStore = (storeName: string): Promise<number> =>
@@ -277,15 +300,23 @@ export class IndexedDbService {
       ]);
 
       return {
-        channelsCount: channelsCount || DEFAULT_CHANNELS.length,
-        moviesCount: moviesCount || SAMPLE_VOD.filter((v) => v.type === 'movie').length,
-        seriesCount: seriesCount || SAMPLE_VOD.filter((v) => v.type === 'series').length,
+        channelsCount: channelsCount || (allowSampleFallback ? DEFAULT_CHANNELS.length : 0),
+        moviesCount:
+          moviesCount ||
+          (allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'movie').length : 0),
+        seriesCount:
+          seriesCount ||
+          (allowSampleFallback ? SAMPLE_VOD.filter((v) => v.type === 'series').length : 0),
       };
     } catch {
       return {
-        channelsCount: DEFAULT_CHANNELS.length,
-        moviesCount: SAMPLE_VOD.filter((v) => v.type === 'movie').length,
-        seriesCount: SAMPLE_VOD.filter((v) => v.type === 'series').length,
+        channelsCount: allowSampleFallback ? DEFAULT_CHANNELS.length : 0,
+        moviesCount: allowSampleFallback
+          ? SAMPLE_VOD.filter((v) => v.type === 'movie').length
+          : 0,
+        seriesCount: allowSampleFallback
+          ? SAMPLE_VOD.filter((v) => v.type === 'series').length
+          : 0,
       };
     }
   }

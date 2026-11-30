@@ -14,7 +14,6 @@
  */
 
 import { Program } from '../types/iptv';
-import { IndexedDbService } from './IndexedDbService';
 import { EpgWorkerClient } from '../workers/epg-worker';
 import { ImdbService } from './ImdbService';
 

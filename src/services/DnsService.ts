@@ -4,7 +4,30 @@ import {
   DnsProviderId,
   AntiBlockMode,
   StreamUserAgentId,
+  StreamHttpHeaders,
+  ProxyTransportSettings,
 } from '../types/iptv';
+import { DEFAULT_PROXY_TRANSPORT, JsonPortalService } from './JsonPortalService';
+
+export interface ProxyLastDiagnostic {
+  status: number;
+  offline?: boolean;
+  matchedPattern?: string;
+  sniffedFormat?:
+    | 'hls'
+    | 'dash'
+    | 'mpegts'
+    | 'audio'
+    | 'html'
+    | 'passthrough'
+    | 'offline'
+    | 'error';
+  errorCode?: string;
+  error?: string;
+  contentType?: string;
+  finalUrl?: string;
+  timestamp?: number;
+}
 
 export interface DnsCacheEntry {
   hostname: string;
@@ -119,6 +142,8 @@ export const DNS_PRESETS: DnsPresetOption[] = [
 export class DnsService {
   private static cache: Map<string, DnsCacheEntry> = new Map();
   private static initialized = false;
+  private static lunaKeepAliveHandle: any = null;
+  private static registeredSids: Set<string> = new Set();
   private static activeSettings: {
     dnsProvider: DnsProviderId;
     primaryDns: string;
@@ -133,6 +158,7 @@ export class DnsService {
     domainReplaceFrom: string;
     domainReplaceTo: string;
     lanPort: number;
+    proxyTransport: ProxyTransportSettings;
   } = {
     dnsProvider: 'cloudflare',
     primaryDns: '1.1.1.1',
@@ -147,6 +173,7 @@ export class DnsService {
     domainReplaceFrom: '',
     domainReplaceTo: '',
     lanPort: 8080,
+    proxyTransport: { ...DEFAULT_PROXY_TRANSPORT },
   };
 
   /**
@@ -196,10 +223,52 @@ export class DnsService {
       domainReplaceFrom: (settings.domainReplaceFrom || '').trim(),
       domainReplaceTo: (settings.domainReplaceTo || '').trim(),
       lanPort: settings.lanPort || 8080,
+      proxyTransport: {
+        ...DEFAULT_PROXY_TRANSPORT,
+        ...(settings.proxyTransport || {}),
+      },
     };
 
     // Synchronize with local bundled Node.js service (calls dns.setServers in Node.js)
     this.syncWithBundledService().catch(() => {});
+  }
+
+  /**
+   * Wakes and holds open `com.theiptvplayerpro.app.service` on real LG webOS TVs via Luna Bus
+   * (`subscribe: true`) so `ActivityManager` never 5-second-kills `:8080` during live HLS streams.
+   * Supports `window.webOS`, native `WebOSServiceBridge` (webOS 4+), and `PalmServiceBridge`.
+   */
+  static ensureBundledServiceAwake(): void {
+    if (typeof window === 'undefined' || this.lunaKeepAliveHandle) return;
+    const w = window as any;
+    const serviceUri = 'luna://com.theiptvplayerpro.app.service/keepAlive';
+
+    try {
+      if (w.webOS?.service?.request) {
+        this.lunaKeepAliveHandle = w.webOS.service.request(
+          'luna://com.theiptvplayerpro.app.service',
+          {
+            method: 'keepAlive',
+            parameters: { subscribe: true },
+            onSuccess: () => {},
+            onFailure: () => {
+              this.lunaKeepAliveHandle = null;
+            },
+          }
+        );
+        return;
+      }
+
+      const BridgeCtor = w.WebOSServiceBridge || w.PalmServiceBridge;
+      if (typeof BridgeCtor === 'function') {
+        const bridge = new BridgeCtor();
+        bridge.onservicecallback = () => {};
+        bridge.call(serviceUri, JSON.stringify({ subscribe: true }));
+        this.lunaKeepAliveHandle = bridge;
+      }
+    } catch {
+      this.lunaKeepAliveHandle = null;
+    }
   }
 
   static getActiveConfig() {
@@ -563,16 +632,174 @@ export class DnsService {
   }
 
   /**
-   * Builds the local DNS-aware proxy URL (supports both webOS file:// bundled-service and http:// dev server)
+   * Computes deterministic 12-hex session key matching `proxyCore.js` `hashSessionKey`,
+   * scoped by `originUrl` when provided so multi-domain channels sharing identical headers never collide.
    */
-  static getLocalProxyUrl(targetUrl: string): string {
-    const ua = this.activeSettings.streamUserAgent || 'tivimate';
+  static computeProxySid(
+    headers?: StreamHttpHeaders,
+    transport?: ProxyTransportSettings,
+    originUrl?: string
+  ): string {
+    const cleanHeaders = JsonPortalService.cleanHeaders(headers);
+    const effTransport = transport || this.activeSettings.proxyTransport || DEFAULT_PROXY_TRANSPORT;
+    const normOrigin = (originUrl || '').trim().toLowerCase();
+    const canonicalObj: Record<string, unknown> = {
+      headers: cleanHeaders,
+      transport: effTransport,
+    };
+    if (normOrigin) {
+      canonicalObj.originUrl = normOrigin;
+    }
+    const canonical = JSON.stringify(canonicalObj);
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < canonical.length; i++) {
+      const c = canonical.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + (i & 0xff);
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    const p1 = ('00000000' + (h1 >>> 0).toString(16)).slice(-8);
+    const p2 = ('0000' + (h2 >>> 0).toString(16)).slice(-4);
+    return `${p1}${p2}`;
+  }
+
+  static encodeBase64UrlBrowser(str: string): string {
+    try {
+      const utf8Bytes = encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (_m, hex) =>
+        String.fromCharCode(parseInt(hex, 16))
+      );
+      return btoa(utf8Bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    } catch {
+      return '';
+    }
+  }
+
+  static hasDisguisedWrapperExtension(urlStr: string): boolean {
+    const pathOnly = (urlStr || '').split('?')[0].toLowerCase();
+    return (
+      pathOnly.endsWith('.js') ||
+      pathOnly.endsWith('.php') ||
+      pathOnly.endsWith('.ashx') ||
+      pathOnly.endsWith('.aspx')
+    );
+  }
+
+  private static getProxyBaseOrigin(): string {
     const isFileProtocol =
       typeof window !== 'undefined' && window.location.protocol === 'file:';
-    const base = isFileProtocol
+    return isFileProtocol
       ? `http://127.0.0.1:${this.activeSettings.lanPort || 8080}`
       : '';
-    return `${base}/api/dns/proxy?ua=${encodeURIComponent(ua)}&url=${encodeURIComponent(targetUrl)}`;
+  }
+
+  /**
+   * Builds the local DNS-aware & header-injecting proxy URL.
+   * Uses `/api/dns/proxy/stream.m3u8` so webOS Native HTML5 GStreamer recognizes `.m3u8` paths
+   * even when the upstream wrapper ends in `.js` or `.php`.
+   */
+  static getLocalProxyUrl(
+    targetUrl: string,
+    streamHeaders?: StreamHttpHeaders,
+    transportOverride?: ProxyTransportSettings,
+    virtualFileHint?: 'audio' | 'hls' | 'mpegts' | 'dash'
+  ): string {
+    const base = this.getProxyBaseOrigin();
+    const transport = transportOverride || this.activeSettings.proxyTransport || DEFAULT_PROXY_TRANSPORT;
+    const sanitizedTarget = JsonPortalService.sanitizeSignedStreamUrl(
+      targetUrl,
+      transport.sanitizeSignedUrlSpaces
+    );
+    const isAudioTarget =
+      virtualFileHint === 'audio' || JsonPortalService.isLikelyAudioStreamUrl(sanitizedTarget);
+    const hasCustomHdrs = JsonPortalService.hasCustomHeaders(streamHeaders);
+    const hasNonDefaultTransport =
+      transport.demuxSniffMode !== 'auto_sniff' ||
+      transport.redirectHeaderPolicy !== 'same_origin_sensitive' ||
+      !transport.allowCleartextHttp ||
+      !transport.followRedirects ||
+      !transport.followSslRedirects ||
+      !transport.allowPermissiveTls ||
+      transport.allowPrivateLanTargets;
+
+    if (
+      !hasCustomHdrs &&
+      !hasNonDefaultTransport &&
+      !isAudioTarget &&
+      !this.hasDisguisedWrapperExtension(sanitizedTarget)
+    ) {
+      const ua = this.activeSettings.streamUserAgent || 'tivimate';
+      return `${base}/api/dns/proxy?ua=${encodeURIComponent(ua)}&url=${encodeURIComponent(sanitizedTarget)}`;
+    }
+
+    const cleanHeaders = JsonPortalService.cleanHeaders(streamHeaders);
+    let originUrl = '';
+    try {
+      originUrl = new URL(sanitizedTarget).origin.toLowerCase();
+    } catch {
+      originUrl = '';
+    }
+    const sid = this.computeProxySid(cleanHeaders, transport, originUrl);
+    const ctxPayload = this.encodeBase64UrlBrowser(
+      JSON.stringify({ headers: cleanHeaders, transport, originUrl })
+    );
+
+    // Opportunistically register `sid` in background (bounded at 256 cached IDs)
+    if (!this.registeredSids.has(sid)) {
+      if (this.registeredSids.size >= 256) {
+        this.registeredSids.clear();
+      }
+      this.registeredSids.add(sid);
+      const sessionEndpoint = `${base}/api/dns/proxy-session`;
+      fetch(sessionEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sid, headers: cleanHeaders, transport, originUrl }),
+      }).catch(() => {
+        this.registeredSids.delete(sid);
+      });
+    }
+
+    const virtualName =
+      transport.demuxSniffMode === 'force_mpegts' || virtualFileHint === 'mpegts'
+        ? 'seg.ts'
+        : transport.demuxSniffMode === 'force_dash' || virtualFileHint === 'dash'
+        ? 'manifest.mpd'
+        : isAudioTarget && transport.demuxSniffMode !== 'force_hls'
+        ? 'stream.mp3'
+        : 'stream.m3u8';
+
+    return `${base}/api/dns/proxy/${virtualName}?sid=${encodeURIComponent(sid)}&ctx=${encodeURIComponent(ctxPayload)}&url=${encodeURIComponent(sanitizedTarget)}`;
+  }
+
+  /**
+   * Queries the local proxy's in-memory diagnostic map (`0` upstream network hits)
+   * after a playback error to inspect `offline` (`SINJALIMUNGON.ts`) or `sniffedFormat`.
+   */
+  static async fetchLastProxyDiagnostic(
+    sidOrUrl: string
+  ): Promise<ProxyLastDiagnostic | null> {
+    if (!sidOrUrl) return null;
+    const base = this.getProxyBaseOrigin();
+    const isSid = /^[a-f0-9]{8,24}$/i.test(sidOrUrl);
+    const query = isSid
+      ? `sid=${encodeURIComponent(sidOrUrl)}`
+      : `url=${encodeURIComponent(sidOrUrl)}`;
+
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 900);
+      const res = await fetch(`${base}/api/dns/proxy-last-status?${query}`, {
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json?.found && json?.diagnostic ? (json.diagnostic as ProxyLastDiagnostic) : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -692,16 +919,47 @@ export class DnsService {
    * - 'ip_direct': rewrites `http://blocked-domain:port/...` -> `http://<resolved-ip>:port/...`
    * - 'smart': plays direct first while pre-warming DNS cache, and auto-switches on error via `getBypassStreamUrl`
    */
-  static async resolveStreamUrl(streamUrl: string): Promise<string> {
+  static async resolveStreamUrl(
+    streamUrl: string,
+    streamHeaders?: StreamHttpHeaders,
+    options?: { isAudioOnly?: boolean }
+  ): Promise<string> {
     if (!streamUrl) return streamUrl;
-    const replacedUrl = this.applyDomainReplacement(streamUrl);
-
-    if (!this.activeSettings.dnsEnabled || this.activeSettings.dnsProvider === 'system') {
-      return replacedUrl;
-    }
+    const transport = this.activeSettings.proxyTransport || DEFAULT_PROXY_TRANSPORT;
+    const sanitized = JsonPortalService.sanitizeSignedStreamUrl(
+      streamUrl,
+      transport.sanitizeSignedUrlSpaces
+    );
+    const replacedUrl = this.applyDomainReplacement(sanitized);
 
     // Avoid double-wrapping already proxied URLs
     if (replacedUrl.includes('/api/dns/proxy')) {
+      return replacedUrl;
+    }
+
+    const isAudio =
+      Boolean(options?.isAudioOnly) || JsonPortalService.isLikelyAudioStreamUrl(replacedUrl);
+
+    const requiresHeaderOrSniffProxy =
+      isAudio ||
+      JsonPortalService.hasCustomHeaders(streamHeaders) ||
+      this.hasDisguisedWrapperExtension(replacedUrl) ||
+      transport.demuxSniffMode === 'force_hls' ||
+      transport.demuxSniffMode === 'force_mpegts' ||
+      transport.demuxSniffMode === 'force_dash';
+
+    // Channels with audio MIME normalization (`audio/aacp`), custom headers, or disguised `.js`/`.php` wrappers
+    // tunnel through local proxy regardless of DNS mode because HTML5 `<video>` cannot attach headers.
+    if (requiresHeaderOrSniffProxy) {
+      return this.getLocalProxyUrl(
+        replacedUrl,
+        streamHeaders,
+        transport,
+        isAudio ? 'audio' : undefined
+      );
+    }
+
+    if (!this.activeSettings.dnsEnabled || this.activeSettings.dnsProvider === 'system') {
       return replacedUrl;
     }
 
@@ -718,7 +976,7 @@ export class DnsService {
       }
 
       if (mode === 'local_proxy' || this.activeSettings.dnsStreamProxy) {
-        return this.getLocalProxyUrl(replacedUrl);
+        return this.getLocalProxyUrl(replacedUrl, streamHeaders, transport);
       }
 
       if (mode === 'ip_direct' && parsed.protocol === 'http:') {
@@ -754,15 +1012,28 @@ export class DnsService {
 
   /**
    * Called automatically by PlaybackEngine when a stream fails to load (e.g., ISP DNS or domain block).
-   * Cycles through bypass strategies:
-   * Attempt 1 -> Local DNS & HLS Manifest Proxy (`/api/dns/proxy`)
-   * Attempt 2 -> Direct Resolved IPv4 (`http://<resolved-ip>:port/...`) or Custom Relay
+   * Preserves `streamHeaders` across recovery steps and avoids bare IPv4 rewrites when custom headers exist.
    */
-  static async getBypassStreamUrl(originalUrl: string, attempt: number): Promise<string> {
+  static async getBypassStreamUrl(
+    originalUrl: string,
+    attempt: number,
+    streamHeaders?: StreamHttpHeaders
+  ): Promise<string> {
     if (!originalUrl || originalUrl.includes('/api/dns/proxy')) {
       return originalUrl;
     }
-    const cleanUrl = this.applyDomainReplacement(originalUrl);
+    const transport = this.activeSettings.proxyTransport || DEFAULT_PROXY_TRANSPORT;
+    const sanitized = JsonPortalService.sanitizeSignedStreamUrl(
+      originalUrl,
+      transport.sanitizeSignedUrlSpaces
+    );
+    const cleanUrl = this.applyDomainReplacement(sanitized);
+    const hasCustomHdrs = JsonPortalService.hasCustomHeaders(streamHeaders);
+
+    // If custom headers exist, always keep routing through the header-injecting local proxy
+    if (hasCustomHdrs || this.hasDisguisedWrapperExtension(cleanUrl)) {
+      return this.getLocalProxyUrl(cleanUrl, streamHeaders, transport);
+    }
 
     // If user configured a Custom Relay, try that first on bypass
     if (this.activeSettings.customRelayUrl && attempt === 1) {
@@ -772,10 +1043,10 @@ export class DnsService {
 
     // Attempt 1: Route through Local Anti-Block DNS & .m3u8 Proxy
     if (attempt <= 1) {
-      return this.getLocalProxyUrl(cleanUrl);
+      return this.getLocalProxyUrl(cleanUrl, streamHeaders, transport);
     }
 
-    // Attempt 2: Direct IP rewrite for HTTP streams
+    // Attempt 2: Direct IP rewrite for plain HTTP streams without custom headers
     try {
       const parsed = new URL(cleanUrl);
       if (parsed.protocol === 'http:' && !this.isIpOrLocal(parsed.hostname)) {
@@ -787,7 +1058,7 @@ export class DnsService {
       }
     } catch {}
 
-    return this.getLocalProxyUrl(cleanUrl);
+    return this.getLocalProxyUrl(cleanUrl, streamHeaders, transport);
   }
 
   /**

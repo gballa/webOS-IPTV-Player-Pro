@@ -1,5 +1,6 @@
 import { Channel, AppSettings, PlaylistSource, ReminderItem, AccentOption } from '../types/iptv';
 import { DEFAULT_CHANNELS } from './DefaultChannels';
+import { DEFAULT_PROXY_TRANSPORT } from './JsonPortalService';
 import { detectSystemLocale, resolveSupportedLocale } from '../i18n/utils';
 
 const CHANNELS_KEY = 'webos_iptv_channels_v1';
@@ -103,6 +104,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   streamUserAgent: 'tivimate',
   domainReplaceFrom: '',
   domainReplaceTo: '',
+  proxyTransport: { ...DEFAULT_PROXY_TRANSPORT },
 };
 
 export class StorageService {
@@ -176,6 +178,19 @@ export class StorageService {
             lockedVodGenres: Array.isArray(parsed.lockedVodGenres)
               ? parsed.lockedVodGenres.filter((g: unknown): g is string => typeof g === 'string')
               : DEFAULT_SETTINGS.lockedVodGenres,
+            proxyTransport: {
+              ...DEFAULT_PROXY_TRANSPORT,
+              ...(parsed.proxyTransport && typeof parsed.proxyTransport === 'object'
+                ? parsed.proxyTransport
+                : {}),
+              offlinePlaceholderPatterns: Array.isArray(
+                parsed.proxyTransport?.offlinePlaceholderPatterns
+              )
+                ? parsed.proxyTransport.offlinePlaceholderPatterns.filter(
+                    (p: unknown): p is string => typeof p === 'string' && p.trim().length > 0
+                  )
+                : DEFAULT_PROXY_TRANSPORT.offlinePlaceholderPatterns,
+            },
           };
         }
       }
@@ -204,6 +219,22 @@ export class StorageService {
       // ignore
     }
     return DEFAULT_CHANNELS.filter(c => c.isFavorite).map(c => c.id);
+  }
+
+  static saveFavoriteIds(ids: string[]): void {
+    try {
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
+    } catch {
+      // ignore
+    }
+  }
+
+  static saveRecentChannelIds(ids: string[]): void {
+    try {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(ids));
+    } catch {
+      // ignore
+    }
   }
 
   static toggleFavorite(channelId: string): string[] {

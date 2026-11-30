@@ -156,6 +156,7 @@ function processCssForWebos(rawCss: string): string {
 function webosFileProtocolPlugin() {
   return {
     name: 'webos-file-protocol',
+    apply: 'build' as const,
     enforce: 'post' as const,
     generateBundle(_: any, bundle: any) {
       for (const fileName of Object.keys(bundle)) {

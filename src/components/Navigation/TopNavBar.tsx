@@ -1,7 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { Home, Tv, Film, Clapperboard, Settings, Radio, Wifi, Clock, Search, Zap, Mic } from 'lucide-react';
+import { Radio, Clock, Zap, Mic } from 'lucide-react';
+import {
+  TvHomeIcon,
+  TvLiveIcon,
+  TvMoviesIcon,
+  TvSeriesIcon,
+  TvSettingsIcon,
+  TvSearchIcon,
+} from '../Common/TvAppIcons';
 import { AppTab } from '../../types/iptv';
-import { VoiceSearchService } from '../../services/VoiceSearchService';
 import { useTranslation } from '../../i18n';
 
 interface TopNavBarProps {
@@ -49,11 +56,11 @@ export const TopNavBar: React.FC<TopNavBarProps> = React.memo(({
   }, [locale, formatTime]);
 
   const navItems: { id: AppTab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'home', label: t('nav.home'), icon: <Home className="w-5 h-5" /> },
-    { id: 'live', label: t('nav.live'), icon: <Tv className="w-5 h-5" /> },
-    { id: 'vod', label: t('nav.vod'), icon: <Film className="w-5 h-5" /> },
-    { id: 'series', label: t('nav.series'), icon: <Clapperboard className="w-5 h-5" /> },
-    { id: 'settings', label: t('nav.settings'), icon: <Settings className="w-5 h-5" /> },
+    { id: 'home', label: t('nav.home'), icon: <TvHomeIcon className="w-5 h-5" /> },
+    { id: 'live', label: t('nav.live'), icon: <TvLiveIcon className="w-5 h-5" /> },
+    { id: 'vod', label: t('nav.vod'), icon: <TvMoviesIcon className="w-5 h-5" /> },
+    { id: 'series', label: t('nav.series'), icon: <TvSeriesIcon className="w-5 h-5" /> },
+    { id: 'settings', label: t('nav.settings'), icon: <TvSettingsIcon className="w-5 h-5" /> },
   ];
 
   return (
@@ -143,7 +150,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = React.memo(({
           title={t('nav.searchTooltip')}
           className="tv-focusable min-h-[3.1rem] px-3.5 rounded-2xl bg-[var(--tv-bg-surface)] hover:bg-white/15 border border-[var(--tv-border)] hover:border-yellow-400 text-sm sm:text-base font-extrabold text-white transition-all flex items-center space-x-2 shadow-inner shrink-0 whitespace-nowrap"
         >
-          <Search className="w-5 h-5 text-yellow-400 shrink-0" />
+          <TvSearchIcon className="w-5 h-5 text-yellow-400 shrink-0" />
           <span className="hidden md:inline">{t('common.search')}</span>
           <Mic className="w-4 h-4 text-rose-400 ml-0.5 hidden sm:inline shrink-0" />
         </button>

@@ -1,18 +1,31 @@
 import express from 'express';
-import dns from 'dns';
 import http from 'http';
-import https from 'https';
+import dns from 'dns';
+import { createRequire } from 'module';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+const require = createRequire(import.meta.url);
+const proxyCore = require('./bundled-service/proxyCore.js');
+const companionCore = require('./bundled-service/companionCore.js');
+
 dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = parseInt(process.env.PORT || '3000', 10);
+
+// Mount Mobile QR Companion & Playlist Sync BEFORE express.json() so 30 MB .m3u uploads and 256 KB syncs work cleanly
+app.use(
+  companionCore.createExpressMiddleware({
+    getPort: () => PORT,
+    mountHtmlAtRoot: false,
+    requireLoopbackForTvEndpoints: false,
+  })
+);
 
 app.use(express.json());
 
@@ -157,148 +170,27 @@ app.get('/api/dns/resolve', (req, res) => {
   });
 });
 
-app.get('/api/dns/proxy', (req, res) => {
-  const targetUrlStr = req.query.url as string;
-  const uaParam = (req.query.ua as string) || 'tivimate';
-  if (!targetUrlStr) {
-    return res.status(400).json({ error: 'Missing url parameter' });
-  }
-
-  const uaMap: Record<string, string> = {
-    tivimate: 'TiviMate/4.7.0 (Linux; Android 11; TV)',
-    vlc: 'VLC/3.0.20 LibVLC/3.0.20',
-    smarters: 'IPTVSmartersPro/3.1.5 (iPad; iOS 16.5)',
-    mag254: 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
-    default: (req.headers['user-agent'] as string) || 'webOS-IPTV-Player-Pro/1.0',
-  };
-  const spoofedUa = uaMap[uaParam] || uaMap.tivimate;
-  const proxyBaseUrl = `/api/dns/proxy?ua=${encodeURIComponent(uaParam)}&url=`;
-
-  const rewriteHlsManifest = (manifestText: string, baseUrlStr: string) => {
-    return manifestText
-      .split(/\r?\n/)
-      .map((line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return line;
-        if (trimmed.startsWith('#')) {
-          if (trimmed.includes('URI="')) {
-            return line.replace(/URI="([^"]+)"/g, (_m, uriVal) => {
-              try {
-                const absUri = new URL(uriVal, baseUrlStr).toString();
-                return `URI="${proxyBaseUrl}${encodeURIComponent(absUri)}"`;
-              } catch {
-                return _m;
-              }
-            });
-          }
-          return line;
-        }
-        try {
-          const absSegUrl = new URL(trimmed, baseUrlStr).toString();
-          return `${proxyBaseUrl}${encodeURIComponent(absSegUrl)}`;
-        } catch {
-          return line;
-        }
-      })
-      .join('\n');
-  };
-
-  const fetchUpstreamWithDns = (urlStr: string, redirectDepth: number) => {
-    if (redirectDepth > 5) {
-      if (!res.headersSent) res.status(502).json({ error: 'Too many redirects' });
-      return;
-    }
-    try {
-      const targetUrl = new URL(urlStr);
-      const isHttps = targetUrl.protocol === 'https:';
-      const client = isHttps ? https : http;
-
-      dns.resolve4(targetUrl.hostname, (dnsErr, addresses) => {
-        const resolvedIp = !dnsErr && addresses && addresses[0] ? addresses[0] : targetUrl.hostname;
-        const reqHeaders: Record<string, string> = {
-          Host: targetUrl.host,
-          'User-Agent': spoofedUa,
-          Accept: (req.headers['accept'] as string) || '*/*',
-        };
-        if (req.headers['range']) {
-          reqHeaders['Range'] = req.headers['range'] as string;
-        }
-
-        const proxyReq = client.request(
-          {
-            protocol: targetUrl.protocol,
-            hostname: resolvedIp,
-            port: targetUrl.port || (isHttps ? 443 : 80),
-            path: targetUrl.pathname + targetUrl.search,
-            method: 'GET',
-            servername: targetUrl.hostname,
-            rejectUnauthorized: false,
-            headers: reqHeaders,
-          },
-          (proxyRes) => {
-            const status = proxyRes.statusCode || 200;
-            if ([301, 302, 303, 307, 308].includes(status) && proxyRes.headers.location) {
-              proxyRes.resume();
-              try {
-                const nextUrl = new URL(proxyRes.headers.location, urlStr).toString();
-                fetchUpstreamWithDns(nextUrl, redirectDepth + 1);
-                return;
-              } catch {}
-            }
-
-            const cType = (proxyRes.headers['content-type'] || '').toLowerCase();
-            const isHlsManifest =
-              targetUrl.pathname.toLowerCase().includes('.m3u8') ||
-              cType.includes('mpegurl') ||
-              cType.includes('x-mpegurl');
-
-            if (isHlsManifest && status >= 200 && status < 300) {
-              const chunks: Buffer[] = [];
-              let totalLen = 0;
-              proxyRes.on('data', (chunk) => {
-                totalLen += chunk.length;
-                if (totalLen <= 5 * 1024 * 1024) chunks.push(chunk);
-              });
-              proxyRes.on('end', () => {
-                const rawText = Buffer.concat(chunks).toString('utf8');
-                const isHlsStream =
-                  rawText.includes('#EXT-X-TARGETDURATION') ||
-                  rawText.includes('#EXT-X-STREAM-INF') ||
-                  rawText.includes('#EXT-X-MEDIA-SEQUENCE');
-                const finalBody = isHlsStream ? rewriteHlsManifest(rawText, urlStr) : rawText;
-                res.writeHead(status, {
-                  'Access-Control-Allow-Origin': '*',
-                  'Content-Type': proxyRes.headers['content-type'] || 'application/vnd.apple.mpegurl',
-                  'Cache-Control': 'no-cache',
-                });
-                res.end(finalBody);
-              });
-              return;
-            }
-
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'application/octet-stream');
-            if (proxyRes.headers['content-length']) {
-              res.setHeader('Content-Length', proxyRes.headers['content-length']);
-            }
-            res.status(status);
-            proxyRes.pipe(res);
-          }
-        );
-
-        proxyReq.on('error', (err) => {
-          if (!res.headersSent) res.status(502).json({ error: err.message });
-        });
-        req.on('close', () => proxyReq.abort());
-        proxyReq.end();
-      });
-    } catch {
-      if (!res.headersSent) res.status(400).json({ error: 'Invalid URL' });
-    }
-  };
-
-  fetchUpstreamWithDns(targetUrlStr, 0);
+app.post('/api/dns/proxy-session', (req, res) => {
+  proxyCore.handleProxySessionRegister(req, res);
 });
+
+app.get('/api/dns/proxy-last-status', (req, res) => {
+  proxyCore.handleProxyLastStatus(req, res, req.query);
+});
+
+app.post('/api/json-portal/bootstrap', (req, res) => {
+  proxyCore.handleJsonBootstrapRequest(req, res);
+});
+
+const streamProxyHandler: express.RequestHandler = (req, res) => {
+  proxyCore.handleStreamProxyRequest(req, res, {
+    query: req.query,
+    proxyOriginPrefix: '',
+  });
+};
+
+app.all('/api/dns/proxy', streamProxyHandler);
+app.all('/api/dns/proxy/:virtualFile', streamProxyHandler);
 
 // Proxy endpoint for remote M3U playlist URLs to prevent CORS blocks on TV browsers
 app.get('/api/m3u-proxy', async (req, res) => {
@@ -366,11 +258,14 @@ app.get('/api/m3u-proxy', async (req, res) => {
 // Setup Vite in development or serve static build in production
 async function startServer() {
   const isDev = process.env.NODE_ENV !== 'production';
+  const httpServer = http.createServer(app);
 
   if (isDev) {
     const vite = await createViteServer({
+      base: '/',
       server: {
         middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
       },
       appType: 'spa',
     });
@@ -382,7 +277,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[webOS IPTV Pro] Server running on http://0.0.0.0:${PORT} (Node ${process.version})`);
   });
 }

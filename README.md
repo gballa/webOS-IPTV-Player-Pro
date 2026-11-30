@@ -22,8 +22,9 @@
 
 ## Features
 
-- **First-Run Onboarding & Smooth Boot** — Instant inline `#boot-splash` into a dual-mode `LoadingScreen` (`fullscreen` startup splash + subtle deferred `view` pill loader), leading first-time users to `PlaylistOnboardingScreen` with inline Xtream Codes (`server`, `username`, `password`, `name`), M3U URL + presets, local `.m3u/.m3u8` upload, and mobile QR companion pairing.
-- **10-Foot Living-Room UI** — Ships in `easy` (5-card Smarters-style launcher) and `classic` (`TopNavBar` + dashboard rows) home modes, unified `22%` sidebar geometry across Live TV, VOD, EPG, and Settings, fluid TV font scaling (`85%`–`150%`), 4 themes, 8 accents, 2 densities, and zero `backdrop-blur` compositing for smooth frame rates on webOS 4+ / Chromium 53 GPUs.
+- **First-Run Onboarding, Single-Column Forms & In-Place Playlist Editing** — Instant inline `#boot-splash` into `PlaylistOnboardingScreen` and `SettingsView`, featuring D-pad-friendly single-column `<SettingRowInput />` forms (`1 → 2 → 3 → Submit`), full in-place **Edit / Reload / Delete** for Xtream Codes, M3U URLs, Authenticated JSON Portals (`config.php` + custom headers), and local `.m3u/.m3u8` files, plus zero-remote **Mobile QR Companion** setup & phone-side playlist editing.
+- **Zero-Remote Mobile QR Setup (`Web` + `LG webOS`)** — Scan the on-screen QR code (`http://<lan-ip>:<port>/companion?pin=XXXX`) with your smartphone camera on the same Wi-Fi to paste URLs, enter Xtream/JSON Portal credentials, upload `.m3u` files, or edit existing TV playlists from your phone keyboard — automatically syncing to the TV with live round-trip status.
+- **10-Foot Living-Room UI & Cinema Player** — Ships in `easy` (5-card Smarters-style launcher) and `classic` (`TopNavBar` + dashboard rows) home modes, 3-column Live TV browser, clutter-free zero-blur gradient player HUD, fluid TV font scaling (`85%`–`150%`), 4 themes, 8 accents, 2 densities, and zero `backdrop-blur` compositing for smooth 60fps performance on webOS 4+ / Chromium 53 GPUs.
 - **10-Language Localization** — Full UI coverage across `en`, `sq`, `el`, `pl`, `es`, `fr`, `da`, `fi`, `de`, and `cs` (`789` compile-time-verified keys per locale), lazy language chunk loading, and automatic webOS/browser locale detection.
 - **4-Engine Playback & Auto-Recovery** — Switches seamlessly between `native` (4K/HDR/Atmos hardware `<video>`), `hls.js`, `mpegts.js`, and `shaka-player`, backed by a ~3s stall watchdog with 3-step recovery (playhead nudge → DNS proxy hot-swap → direct IPv4 bypass) and auto-next fallback.
 - **Smart DNS, Web Workers & Privacy** — Built-in `DnsService` (`smart`, `local_proxy`, `ip_direct`, `custom_relay` Cloudflare Worker, DoH + Luna Bus DNS), 4 MB chunked M3U parsing (`100k+` channels under ~20 MB RAM), pruned XMLTV EPG workers, IMDb enrichment, LAN QR companion (`:8080`), parental PIN lock (`0000`), and sleep timer — with all credentials and IndexedDB caches stored strictly on-device.
@@ -121,6 +122,8 @@ luna-send-pub -n -u palm://com.webos.applicationManager/launch \
 
 | Guide | Covers |
 | :--- | :--- |
+| [Mobile QR Setup & Phone Playlist Editor](docs/mobile-qr-companion-setup.md) | How phone QR pairing works on Web (`:3000`) & LG webOS (`:8080`), 4-digit PIN auto-auth, zero-remote auto-import, phone-side playlist editing & Wi-Fi troubleshooting |
+| [JSON Portal & Unified Stream Proxy](docs/json-portal-and-proxy-architecture.md) | Stage 1 `config.php` header bootstrap, `#EXTVLCOPT`/`#KODIPROP` directives, `proxyCore.js` `#EXTM3U` wrapper sniffing, SSRF guard & Luna `keepAlive` |
 | [System Architecture Overview](docs/architecture.md) | Runtime topology, boot & onboarding sequence, Web Workers, IndexedDB & memory limits |
 | [Streaming Engine, DNS & Remote Navigation](docs/streaming-and-navigation.md) | Playback engines, stall watchdog, `DnsService`, `:3000`/`:8080` APIs, spatial nav & key matrix |
 | [10-Foot UI Design System & i18n Guide](docs/ui-and-i18n.md) | Easy vs. Classic Home, 22% sidebar parity, `--tv-font-scale`, themes, `SettingsPrimitives`, 10-locale `i18n` |

@@ -1,4 +1,5 @@
-import { Channel, VodItem } from '../types/iptv';
+import { Channel, StreamHttpHeaders, VodItem } from '../types/iptv';
+import { JsonPortalService } from './JsonPortalService';
 
 export interface ChunkedParseProgress {
   channelsCount: number;
@@ -34,6 +35,7 @@ export class ChunkedPlaylistParser {
     let currentPos = 0;
     let lineStart = 0;
     let currentExtinf: string | null = null;
+    let currentHeaders: StreamHttpHeaders | undefined = undefined;
     let chNo = 1;
     let processedLines = 0;
 
@@ -55,12 +57,18 @@ export class ChunkedPlaylistParser {
 
       if (line.startsWith('#EXTINF:')) {
         currentExtinf = line;
+        currentHeaders = undefined;
+      } else if (
+        line.toUpperCase().startsWith('#EXTVLCOPT:') ||
+        line.toUpperCase().startsWith('#KODIPROP:')
+      ) {
+        currentHeaders = JsonPortalService.parseM3uHeaderDirective(line, currentHeaders);
       } else if (!line.startsWith('#') && currentExtinf) {
         const streamUrl = line;
         processedLines++;
 
         // Classify stream: Live TV vs VOD Movie vs Series
-        const classification = this.classifyItem(currentExtinf, streamUrl, chNo);
+        const classification = this.classifyItem(currentExtinf, streamUrl, chNo, currentHeaders);
 
         if (classification.type === 'live') {
           channels.push(classification.item as Channel);
@@ -73,6 +81,7 @@ export class ChunkedPlaylistParser {
         }
 
         currentExtinf = null;
+        currentHeaders = undefined;
 
         // Yield to event loop periodically to prevent UI thread starvation
         if (processedLines % BATCH_SIZE === 0) {
@@ -114,9 +123,14 @@ export class ChunkedPlaylistParser {
    */
   private static classifyItem(
     extinf: string,
-    streamUrl: string,
-    fallbackNum: number
+    rawStreamUrl: string,
+    fallbackNum: number,
+    directiveHeaders?: StreamHttpHeaders
   ): { type: 'live' | 'movie' | 'series'; item: Channel | VodItem } {
+    const { cleanUrl: streamUrl, streamHeaders } = JsonPortalService.extractPipeHeadersFromUrl(
+      rawStreamUrl,
+      directiveHeaders
+    );
     const commaIdx = extinf.indexOf(',');
     const rawTitle = commaIdx !== -1 ? extinf.substring(commaIdx + 1).trim() : 'Channel ' + fallbackNum;
 
@@ -155,6 +169,7 @@ export class ChunkedPlaylistParser {
         poster: tvgLogo || undefined,
         genre: groupTitle,
         streamUrl,
+        streamHeaders,
         seasons: [
           {
             seasonNumber: seasonNum,
@@ -164,6 +179,7 @@ export class ChunkedPlaylistParser {
                 episodeNumber: episodeNum,
                 title: cleanTitle,
                 streamUrl,
+                streamHeaders,
               },
             ],
           },
@@ -192,6 +208,7 @@ export class ChunkedPlaylistParser {
         poster: tvgLogo || undefined,
         genre: groupTitle,
         streamUrl,
+        streamHeaders,
         duration: 7200, // 2h default
       };
       return { type: 'movie', item: movieItem };
@@ -232,6 +249,7 @@ export class ChunkedPlaylistParser {
       logo: tvgLogo || undefined,
       group: groupTitle.trim(),
       streamUrl: streamUrl.trim(),
+      streamHeaders,
       epgId: tvgId || undefined,
       catchupDays: catchupDays ? parseInt(catchupDays, 10) : undefined,
       resolution,

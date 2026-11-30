@@ -1,9 +1,22 @@
 {
   "id": "com.theiptvplayerpro.app.service",
-  "description": "Background service for The IPTV Player PRO companion and notifications",
+  "description": "Background service for The IPTV Player PRO companion, DNS resolver and stream proxy",
+  "engine": "node",
+  "executable": "service.js",
   "services": [
     {
-      "name": "com.theiptvplayerpro.app.service"
+      "name": "com.theiptvplayerpro.app.service",
+      "description": "LAN companion, Smart DNS and authenticated stream proxy",
+      "commands": [
+        {
+          "name": "keepAlive",
+          "public": true
+        },
+        {
+          "name": "status",
+          "public": true
+        }
+      ]
     }
   ]
 }

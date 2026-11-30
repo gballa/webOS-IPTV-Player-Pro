@@ -1,3 +1,49 @@
+export type SmartCookieMode = 'none' | 'static_value' | 'dynamic_epoch' | 'custom_template';
+export type JsonPortalPresetId = 'vinebre_config' | 'generic_json' | 'custom';
+export type RedirectHeaderPolicy = 'same_origin_sensitive' | 'preserve_all' | 'origin_only';
+export type DemuxSniffMode = 'auto_sniff' | 'force_hls' | 'force_mpegts' | 'force_dash' | 'trust_headers';
+
+export interface StreamHttpHeaders {
+  userAgent?: string;
+  referer?: string;
+  origin?: string;
+  cookie?: string;
+  xForwardedFor?: string;
+  customHeaders?: Record<string, string>;
+}
+
+export interface JsonPortalSourceConfig {
+  presetId: JsonPortalPresetId;
+  endpointUrl: string;
+  deviceParamName: string;
+  deviceHexId: string;
+  osParamName: string;
+  osVersion: string;
+  modelParamName: string;
+  deviceModel: string;
+  extraQueryParams?: Record<string, string>;
+  cookieMode: SmartCookieMode;
+  cookieValue: string;
+  bootstrapHeaders: StreamHttpHeaders;
+  defaultStreamHeaders?: StreamHttpHeaders;
+  includePlayableWebviews: boolean;
+  showServerNotifications: boolean;
+}
+
+export interface ProxyTransportSettings {
+  allowCleartextHttp: boolean;
+  followRedirects: boolean;
+  followSslRedirects: boolean;
+  maxRedirectHops: number;
+  autoConnectionRetries: boolean;
+  allowPermissiveTls: boolean;
+  allowPrivateLanTargets: boolean;
+  redirectHeaderPolicy: RedirectHeaderPolicy;
+  demuxSniffMode: DemuxSniffMode;
+  sanitizeSignedUrlSpaces: boolean;
+  offlinePlaceholderPatterns: string[];
+}
+
 export interface Channel {
   id: string;
   num: number;
@@ -5,6 +51,10 @@ export interface Channel {
   logo?: string;
   group: string;
   streamUrl: string;
+  sourceId?: string;
+  streamHeaders?: StreamHttpHeaders;
+  portalChannelId?: string;
+  isAudioOnly?: boolean;
   epgId?: string;
   isFavorite?: boolean;
   isHidden?: boolean;
@@ -38,9 +88,21 @@ export interface VodItem {
   backdrop?: string;
   rating?: number;
   year?: string;
-  genre?: string;
+  group?: string;             // Authoritative playlist category / folder name
+  groupOrder?: number;        // Provider category sequence index
+  categoryId?: string;        // Raw Xtream category_id
+  genre?: string;             // Descriptive genre(s)
+  cast?: string;
+  director?: string;
+  durationLabel?: string;
   plot?: string;
   streamUrl: string;
+  sourceId?: string;
+  streamHeaders?: StreamHttpHeaders;
+  xtreamVodId?: string;       // Raw Xtream stream_id for action=get_vod_info
+  xtreamSeriesId?: string;    // Raw Xtream series_id for action=get_series_info
+  containerExtension?: string;
+  detailsLoadedAt?: number;
   duration?: number; // seconds
   watchProgressSec?: number; // Continue watching progress
   inWatchlist?: boolean;
@@ -51,6 +113,7 @@ export interface VodItem {
       episodeNumber: number;
       title: string;
       streamUrl: string;
+      streamHeaders?: StreamHttpHeaders;
       duration?: number;
       overview?: string;
     }[];
@@ -60,7 +123,7 @@ export interface VodItem {
 export interface PlaylistSource {
   id: string;
   name: string;
-  type: 'm3u_url' | 'm3u_file' | 'xtream';
+  type: 'm3u_url' | 'm3u_file' | 'xtream' | 'json_api';
   url?: string;
   content?: string;
   xtreamConfig?: {
@@ -68,6 +131,11 @@ export interface PlaylistSource {
     user: string;
     pass: string;
   };
+  jsonPortalConfig?: JsonPortalSourceConfig;
+  defaultStreamHeaders?: StreamHttpHeaders;
+  lastServerNotification?: string;
+  vodCategoryOrder?: string[];
+  seriesCategoryOrder?: string[];
   enabled: boolean;
   lastUpdated?: number;
   channelCount?: number;
@@ -93,7 +161,7 @@ export interface MediaTrack {
   lang: string;
 }
 
-export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'error';
+export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'offline' | 'error';
 
 export type AppTab = 'home' | 'live' | 'epg' | 'vod' | 'series' | 'favorites' | 'settings';
 
@@ -158,6 +226,7 @@ export interface AppSettings {
   streamUserAgent?: StreamUserAgentId; // Spoofed STB User-Agent for proxy requests
   domainReplaceFrom?: string;  // Blocked provider domain (e.g. blocked-line.tv)
   domainReplaceTo?: string;    // Alternate mirror domain or IP (e.g. backup-line.net)
+  proxyTransport?: ProxyTransportSettings;
 }
 
 export interface ReminderItem {

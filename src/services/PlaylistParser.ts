@@ -1,4 +1,5 @@
-import { Channel } from '../types/iptv';
+import { Channel, StreamHttpHeaders } from '../types/iptv';
+import { JsonPortalService } from './JsonPortalService';
 
 export interface ParseResult {
   channels: Channel[];
@@ -106,6 +107,7 @@ export class PlaylistParser {
 
     let currentExtinf: string | null = null;
     let currentExtGrp: string | null = null;
+    let currentHeaders: StreamHttpHeaders | undefined = undefined;
     let chNo = startChannelNumber;
 
     for (let i = 0; i < lines.length; i++) {
@@ -115,11 +117,23 @@ export class PlaylistParser {
       if (line.startsWith('#EXTINF:')) {
         currentExtinf = line;
         currentExtGrp = null;
+        currentHeaders = undefined;
       } else if (line.toUpperCase().startsWith('#EXTGRP:')) {
         currentExtGrp = line.substring(8).trim();
+      } else if (
+        line.toUpperCase().startsWith('#EXTVLCOPT:') ||
+        line.toUpperCase().startsWith('#KODIPROP:')
+      ) {
+        currentHeaders = JsonPortalService.parseM3uHeaderDirective(line, currentHeaders);
       } else if (!line.startsWith('#') && currentExtinf) {
         // Stream URL found for the previous EXTINF
-        const channel = this.parseChannelLine(currentExtinf, line, chNo, currentExtGrp);
+        const channel = this.parseChannelLine(
+          currentExtinf,
+          line,
+          chNo,
+          currentExtGrp,
+          currentHeaders
+        );
         if (channel) {
           channels.push(channel);
           groupsSet.add(channel.group);
@@ -127,6 +141,7 @@ export class PlaylistParser {
         }
         currentExtinf = null;
         currentExtGrp = null;
+        currentHeaders = undefined;
       }
     }
 
@@ -140,7 +155,8 @@ export class PlaylistParser {
     extinf: string,
     streamUrl: string,
     fallbackNum: number,
-    extGrp?: string | null
+    extGrp?: string | null,
+    directiveHeaders?: StreamHttpHeaders
   ): Channel | null {
     try {
       // Extract tvg-name or trailing channel title
@@ -192,6 +208,10 @@ export class PlaylistParser {
         hdr = 'DolbyVision';
       }
 
+      const { cleanUrl, streamHeaders } = JsonPortalService.extractPipeHeadersFromUrl(
+        streamUrl,
+        directiveHeaders
+      );
       const id = `ch-${tvgId || ''}-${num}-${Math.random().toString(36).substring(2, 7)}`;
 
       return {
@@ -200,7 +220,8 @@ export class PlaylistParser {
         name: cleanTitle,
         logo: tvgLogo || undefined,
         group: groupTitle,
-        streamUrl: streamUrl.trim(),
+        streamUrl: cleanUrl,
+        streamHeaders,
         epgId: tvgId || undefined,
         catchupDays: catchupDays ? parseInt(catchupDays, 10) : undefined,
         catchupSource: catchupSource || undefined,

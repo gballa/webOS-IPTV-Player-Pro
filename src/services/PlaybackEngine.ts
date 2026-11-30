@@ -1,6 +1,14 @@
 import type HlsType from 'hls.js';
-import { StreamMetrics, MediaTrack, PlayerEngineType } from '../types/iptv';
+import {
+  StreamMetrics,
+  MediaTrack,
+  PlayerEngineType,
+  PlaybackStatus,
+  StreamHttpHeaders,
+  ProxyTransportSettings,
+} from '../types/iptv';
 import { DnsService } from './DnsService';
+import { DEFAULT_PROXY_TRANSPORT, JsonPortalService } from './JsonPortalService';
 
 // Cached module references for near-instant MSE engine switching without eager cold-boot cost
 let cachedHlsCtor: typeof HlsType | null = null;
@@ -19,10 +27,14 @@ async function getHlsConstructor(): Promise<typeof HlsType | null> {
 }
 
 export interface EngineCallbacks {
-  onStatusChange?: (status: 'loading' | 'playing' | 'paused' | 'buffering' | 'error', errorMsg?: string) => void;
+  onStatusChange?: (
+    status: Exclude<PlaybackStatus, 'idle'>,
+    errorMsg?: string
+  ) => void;
   onMetricsUpdate?: (metrics: StreamMetrics) => void;
   onTracksDiscovered?: (audioTracks: MediaTrack[], subtitleTracks: MediaTrack[]) => void;
   onAutoRecoveryAttempt?: (attempt: number, max: number, action: string) => void;
+  onSignedTokenExpired?: () => Promise<boolean> | boolean;
   onRequestNextChannel?: () => void;
 }
 
@@ -31,6 +43,7 @@ export interface EngineOptions {
   bufferSizeSec?: number;
   aggressiveBufferManagement?: boolean;
   maxRecoveryAttempts?: number;
+  proxyTransport?: ProxyTransportSettings;
 }
 
 export interface BoundListener {
@@ -46,6 +59,9 @@ export class PlaybackEngine {
   private shakaPlayer: any = null;
 
   private currentUrl = '';
+  private currentStreamHeaders?: StreamHttpHeaders;
+  private currentIsAudioOnly = false;
+  private currentProxySid = '';
   private activeEngineName: 'Native HTML5' | 'hls.js' | 'mpegts.js' | 'Shaka Player' = 'Native HTML5';
   private callbacks: EngineCallbacks = {};
   private options: EngineOptions = {
@@ -62,12 +78,16 @@ export class PlaybackEngine {
   private stallTimer: any = null;
   private metricsTimer: any = null;
   private failureTimer: any = null;
+  private transientRetryTimer: any = null;
   private lastPlayheadTime = -1;
   private stallCount = 0;
   private recoveryAttempts = 0;
+  private hasRetriedTransient = false;
+  private hasRetriedAudioPath = false;
   private attemptedEngines: Set<'native' | 'hls' | 'mpegts' | 'shaka'> = new Set();
   private isDestroyed = false;
   private loadSeq = 0;
+  private lastFallbackSeq = -1;
 
   constructor(callbacks?: EngineCallbacks, options?: EngineOptions) {
     if (callbacks) this.callbacks = callbacks;
@@ -164,31 +184,78 @@ export class PlaybackEngine {
   /**
    * Main Decision & Loading Pipeline
    */
-  async loadStream(url: string, overrideEngine?: 'native' | 'hls' | 'mpegts' | 'shaka') {
+  async loadStream(
+    url: string,
+    overrideEngine?: 'native' | 'hls' | 'mpegts' | 'shaka',
+    streamHeaders?: StreamHttpHeaders,
+    streamMeta?: { isAudioOnly?: boolean; preserveTransientState?: boolean }
+  ) {
     if (!this.video || this.isDestroyed) return;
 
     const seq = ++this.loadSeq;
-    this.currentUrl = url;
+    const effectiveHeaders =
+      streamHeaders !== undefined ? streamHeaders : overrideEngine ? this.currentStreamHeaders : undefined;
+    this.currentStreamHeaders = effectiveHeaders;
+    const isAudioOnly =
+      streamMeta?.isAudioOnly !== undefined
+        ? Boolean(streamMeta.isAudioOnly)
+        : overrideEngine
+        ? this.currentIsAudioOnly
+        : JsonPortalService.isLikelyAudioStreamUrl(url);
+    this.currentIsAudioOnly = isAudioOnly;
+    this.currentProxySid = '';
     this.recoveryAttempts = 0;
     this.stallCount = 0;
     this.lastPlayheadTime = -1;
 
-    if (!overrideEngine) {
+    if (!overrideEngine && !streamMeta?.preserveTransientState) {
       this.attemptedEngines.clear();
+      this.hasRetriedTransient = false;
+      this.hasRetriedAudioPath = false;
     }
 
     // Cleanly stop any running timers before starting the new stream
     clearInterval(this.stallTimer);
     clearInterval(this.metricsTimer);
     clearTimeout(this.failureTimer);
+    clearTimeout(this.transientRetryTimer);
     this.cleanupSecondaryEngines();
 
-    // Validate URL protocol scheme against unsafe handlers (allow http, https, blob, and relative proxy paths)
+    const transport =
+      this.options.proxyTransport || DnsService.getActiveConfig().proxyTransport || DEFAULT_PROXY_TRANSPORT;
+    const sanitizedUrl = JsonPortalService.sanitizeSignedStreamUrl(
+      url,
+      transport.sanitizeSignedUrlSpaces
+    );
+    this.currentUrl = sanitizedUrl;
+
+    // 1. Zero-latency local check against offline placeholder segment names (e.g., SINJALIMUNGON.ts)
+    const lowerCheckUrl = sanitizedUrl.toLowerCase();
+    const matchedOffline = (transport.offlinePlaceholderPatterns || []).find(
+      (pat) => pat && lowerCheckUrl.includes(pat.toLowerCase())
+    );
+    if (matchedOffline) {
+      this.callbacks.onStatusChange?.('offline', matchedOffline);
+      return;
+    }
+
+    // 2. Validate URL protocol scheme & Cleartext HTTP policy
     try {
       const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
-      const parsed = new URL(url, base);
+      const parsed = new URL(sanitizedUrl, base);
       if (!['http:', 'https:', 'blob:'].includes(parsed.protocol)) {
         throw new Error(`Unsupported stream URL protocol: ${parsed.protocol}`);
+      }
+      if (
+        parsed.protocol === 'http:' &&
+        !transport.allowCleartextHttp &&
+        !sanitizedUrl.includes('/api/dns/proxy')
+      ) {
+        this.callbacks.onStatusChange?.(
+          'error',
+          'Cleartext HTTP streams (http://) are disabled in DNS & Stream Proxy settings.'
+        );
+        return;
       }
     } catch (err: any) {
       this.callbacks.onStatusChange?.('error', err?.message || 'Invalid stream URL protocol');
@@ -197,25 +264,39 @@ export class PlaybackEngine {
 
     this.callbacks.onStatusChange?.('loading');
 
-    // Resolve stream URL through Smart DNS / Anti-ISP Block pipeline (domain mirror, proxy, or IP-direct)
-    let resolvedUrl = url;
+    // 3. Resolve stream URL through Unified Smart DNS & Header/Sniff Proxy pipeline
+    let resolvedUrl = sanitizedUrl;
     try {
-      resolvedUrl = await DnsService.resolveStreamUrl(url);
+      resolvedUrl = await DnsService.resolveStreamUrl(sanitizedUrl, effectiveHeaders, {
+        isAudioOnly,
+      });
     } catch {
-      resolvedUrl = url;
+      resolvedUrl = sanitizedUrl;
     }
     if (seq !== this.loadSeq || this.isDestroyed) return;
 
-    const enginePref = overrideEngine || this.options.playerEngine || 'native';
-    const lowerUrl = url.toLowerCase();
-    const isDash = lowerUrl.includes('.mpd') || lowerUrl.includes('/dash/');
-    const isTs = (lowerUrl.includes('.ts') || lowerUrl.includes('mpegts')) && !lowerUrl.includes('.m3u8');
+    const sidMatch = resolvedUrl.match(/[?&]sid=([a-f0-9]{8,24})/i);
+    this.currentProxySid = sidMatch ? sidMatch[1] : '';
 
-    // Auto Decision Logic: Prefer Native HTML5 hardware pipeline first unless DASH or raw MPEG-TS
+    const enginePref = overrideEngine || this.options.playerEngine || 'native';
+    const lowerUrl = sanitizedUrl.split('?')[0].toLowerCase();
+    const isDash = lowerUrl.includes('.mpd') || lowerUrl.includes('/dash/');
+    const isTs =
+      (lowerUrl.endsWith('.ts') || lowerUrl.includes('mpegts')) && !lowerUrl.includes('.m3u8');
+
+    // 4. Hardware-First Engine Selection (audio/radio streams always use Native HTML5 audio pipeline)
     let targetEngine: 'native' | 'hls' | 'mpegts' | 'shaka' = 'native';
 
     if (overrideEngine) {
       targetEngine = overrideEngine;
+    } else if (isAudioOnly) {
+      targetEngine = 'native';
+    } else if (transport.demuxSniffMode === 'force_hls') {
+      targetEngine = 'hls';
+    } else if (transport.demuxSniffMode === 'force_mpegts') {
+      targetEngine = 'mpegts';
+    } else if (transport.demuxSniffMode === 'force_dash') {
+      targetEngine = 'shaka';
     } else if (enginePref === 'auto') {
       if (isDash) {
         targetEngine = 'shaka';
@@ -283,7 +364,7 @@ export class PlaybackEngine {
     const playPromise = this.video.play();
     if (playPromise !== undefined) {
       playPromise.catch((err) => {
-        if (err.name === 'NotSupportedError' || err.name === 'NotAllowedError') {
+        if (err.name === 'NotSupportedError') {
           this.triggerFallback(`Native engine playback failed: ${err.message}`);
         }
       });
@@ -496,24 +577,176 @@ export class PlaybackEngine {
   }
 
   /**
-   * Graceful fallback when an engine reports an unrecoverable failure
+   * Graceful fallback when an engine reports an unrecoverable failure.
+   * Checks recorded local proxy diagnostics (`0` extra upstream hits) to detect offline placeholders
+   * (`SINJALIMUNGON.ts`) or raw MPEG-TS/DASH streams disguised behind `.js`/`.php` wrappers.
    */
   private triggerFallback(reason: string) {
     if (this.isDestroyed) return;
-    if (
-      this.activeEngineName === 'Native HTML5' &&
-      !this.attemptedEngines.has('hls') &&
-      typeof window !== 'undefined' &&
-      'MediaSource' in window
-    ) {
-      console.warn(`[PlaybackEngine] Fallback from Native to hls.js: ${reason}`);
-      this.loadStream(this.currentUrl, 'hls');
-    } else if (this.activeEngineName !== 'Native HTML5' && !this.attemptedEngines.has('native')) {
-      console.warn(`[PlaybackEngine] Fallback from ${this.activeEngineName} to Native: ${reason}`);
-      this.loadStream(this.currentUrl, 'native');
-    } else {
-      this.handleWatchdogFailure(reason);
-    }
+    if (this.lastFallbackSeq === this.loadSeq) return;
+    this.lastFallbackSeq = this.loadSeq;
+    const seqAtFallback = this.loadSeq;
+
+    const runCascade = async () => {
+      if (this.currentProxySid || this.currentUrl.includes('/api/dns/proxy')) {
+        const diag = await DnsService.fetchLastProxyDiagnostic(
+          this.currentProxySid || this.currentUrl
+        );
+        if (seqAtFallback !== this.loadSeq || this.isDestroyed) return;
+
+        if (diag?.offline) {
+          clearInterval(this.stallTimer);
+          clearTimeout(this.failureTimer);
+          const offlineLabel =
+            diag.matchedPattern === 'empty_manifest'
+              ? 'No active broadcast on this event feed'
+              : diag.matchedPattern || 'Offline';
+          this.callbacks.onStatusChange?.('offline', offlineLabel);
+          return;
+        }
+
+        // Unmarked audio stream initially routed via `/stream.m3u8` -> switch to `/stream.mp3` Native audio path
+        if (diag?.sniffedFormat === 'audio' && !this.currentIsAudioOnly) {
+          if (!this.hasRetriedAudioPath) {
+            this.hasRetriedAudioPath = true;
+            this.loadStream(this.currentUrl, 'native', this.currentStreamHeaders, {
+              isAudioOnly: true,
+              preserveTransientState: true,
+            });
+            return;
+          }
+          this.handleWatchdogFailure('Audio stream format is unsupported or temporarily unavailable.');
+          return;
+        }
+
+        // Upstream returned an HTML webpage instead of media (e.g. dead PHP embed wrapper)
+        if (diag?.sniffedFormat === 'html') {
+          this.handleWatchdogFailure(
+            'Upstream returned a web page instead of a playable stream.'
+          );
+          return;
+        }
+
+        // DNS sinkhole / resolution errors recorded by local proxy
+        if (diag?.errorCode === 'DNS_SINKHOLED' || diag?.errorCode === 'DNS_FAILED') {
+          const msg =
+            diag.errorCode === 'DNS_SINKHOLED'
+              ? 'Stream domain blocked by network DNS / ad-blocker.'
+              : diag.error || 'Upstream stream server could not be resolved.';
+          this.handleWatchdogFailure(msg);
+          return;
+        }
+
+        // Upstream HTTP error handling: refresh expired signed tokens, retry transient 5xx/429 once, and surface exact cause
+        if (diag && diag.status >= 400) {
+          const st = diag.status;
+          const isSignedCandidate =
+            (st === 401 || st === 403 || st === 404 || st === 410) &&
+            JsonPortalService.isEphemeralSignedStreamUrl(this.currentUrl);
+          if (isSignedCandidate && this.callbacks.onSignedTokenExpired) {
+            const refreshed = await this.callbacks.onSignedTokenExpired();
+            if (refreshed || seqAtFallback !== this.loadSeq || this.isDestroyed) {
+              return;
+            }
+          }
+
+          const isTransientHttp = st === 429 || st === 500 || st === 502 || st === 503 || st === 504;
+          if (isTransientHttp && !this.hasRetriedTransient) {
+            this.hasRetriedTransient = true;
+            this.callbacks.onAutoRecoveryAttempt?.(
+              1,
+              this.options.maxRecoveryAttempts || 3,
+              `Retrying transient upstream HTTP ${st}`
+            );
+            clearTimeout(this.transientRetryTimer);
+            this.transientRetryTimer = setTimeout(() => {
+              if (!this.isDestroyed && seqAtFallback === this.loadSeq) {
+                this.loadStream(this.currentUrl, undefined, this.currentStreamHeaders, {
+                  isAudioOnly: this.currentIsAudioOnly,
+                  preserveTransientState: true,
+                });
+              }
+            }, 900);
+            return;
+          }
+
+          if (st === 401 || st === 403 || st === 451) {
+            this.handleWatchdogFailure(
+              `HTTP ${st}: Stream is geo-restricted or access-denied by the provider.`
+            );
+            return;
+          }
+          if (st === 404 || st === 410) {
+            this.handleWatchdogFailure(
+              `HTTP ${st}: Stream URL is offline or no longer available on upstream server.`
+            );
+            return;
+          }
+          if (st === 520 || st === 521 || st === 522 || st === 523 || st === 524) {
+            this.handleWatchdogFailure(
+              `HTTP ${st}: Upstream broadcast origin server is currently offline.`
+            );
+            return;
+          }
+          this.handleWatchdogFailure(`HTTP ${st}: Upstream stream server returned an error.`);
+          return;
+        }
+
+        if (diag?.sniffedFormat === 'mpegts' && !this.attemptedEngines.has('mpegts')) {
+          this.loadStream(this.currentUrl, 'mpegts', this.currentStreamHeaders);
+          return;
+        }
+
+        if (diag?.sniffedFormat === 'dash' && !this.attemptedEngines.has('shaka')) {
+          this.loadStream(this.currentUrl, 'shaka', this.currentStreamHeaders);
+          return;
+        }
+      }
+
+      // Audio-only streams do not use MSE video demuxers (hls.js / mpegts.js); retry once on transient drop
+      if (this.currentIsAudioOnly) {
+        if (!this.hasRetriedTransient) {
+          this.hasRetriedTransient = true;
+          clearTimeout(this.transientRetryTimer);
+          this.transientRetryTimer = setTimeout(() => {
+            if (!this.isDestroyed && seqAtFallback === this.loadSeq) {
+              this.loadStream(this.currentUrl, 'native', this.currentStreamHeaders, {
+                isAudioOnly: true,
+                preserveTransientState: true,
+              });
+            }
+          }, 900);
+          return;
+        }
+        this.handleWatchdogFailure(reason);
+        return;
+      }
+
+      if (
+        this.activeEngineName === 'Native HTML5' &&
+        !this.attemptedEngines.has('hls') &&
+        typeof window !== 'undefined' &&
+        'MediaSource' in window
+      ) {
+        console.warn(`[PlaybackEngine] Fallback from Native to hls.js: ${reason}`);
+        this.loadStream(this.currentUrl, 'hls', this.currentStreamHeaders);
+      } else if (
+        this.activeEngineName === 'hls.js' &&
+        !this.attemptedEngines.has('mpegts') &&
+        typeof window !== 'undefined' &&
+        'MediaSource' in window
+      ) {
+        console.warn(`[PlaybackEngine] Fallback from hls.js to mpegts.js: ${reason}`);
+        this.loadStream(this.currentUrl, 'mpegts', this.currentStreamHeaders);
+      } else if (this.activeEngineName !== 'Native HTML5' && !this.attemptedEngines.has('native')) {
+        console.warn(`[PlaybackEngine] Fallback from ${this.activeEngineName} to Native: ${reason}`);
+        this.loadStream(this.currentUrl, 'native', this.currentStreamHeaders);
+      } else {
+        this.handleWatchdogFailure(reason);
+      }
+    };
+
+    void runCascade();
   }
 
   /**
@@ -601,26 +834,26 @@ export class PlaybackEngine {
         }
       }
     } else if (this.recoveryAttempts === 2) {
-      // Step 2: Engine hot-swap + Anti-ISP-Block DNS Proxy bypass
+      // Step 2: Engine hot-swap + Anti-ISP-Block DNS Proxy bypass (preserving streamHeaders)
       const nextEngine = this.activeEngineName === 'Native HTML5' ? 'hls' : 'native';
       this.callbacks.onAutoRecoveryAttempt?.(
         2,
         maxAttempts,
         `Anti-Block DNS Proxy & switching to ${nextEngine}`
       );
-      DnsService.getBypassStreamUrl(this.currentUrl, 1)
-        .then((bypassUrl) => this.loadStream(bypassUrl, nextEngine))
-        .catch(() => this.loadStream(this.currentUrl, nextEngine));
+      DnsService.getBypassStreamUrl(this.currentUrl, 1, this.currentStreamHeaders)
+        .then((bypassUrl) => this.loadStream(bypassUrl, nextEngine, this.currentStreamHeaders))
+        .catch(() => this.loadStream(this.currentUrl, nextEngine, this.currentStreamHeaders));
     } else if (this.recoveryAttempts === 3) {
-      // Step 3: Direct Resolved IPv4 / Hard reload stream pipeline
+      // Step 3: Direct Resolved IPv4 / Hard reload stream pipeline (preserving streamHeaders)
       this.callbacks.onAutoRecoveryAttempt?.(
         3,
         maxAttempts,
         'Direct IPv4 DNS Bypass & hard reload'
       );
-      DnsService.getBypassStreamUrl(this.currentUrl, 2)
-        .then((bypassUrl) => this.loadStream(bypassUrl))
-        .catch(() => this.loadStream(this.currentUrl));
+      DnsService.getBypassStreamUrl(this.currentUrl, 2, this.currentStreamHeaders)
+        .then((bypassUrl) => this.loadStream(bypassUrl, undefined, this.currentStreamHeaders))
+        .catch(() => this.loadStream(this.currentUrl, undefined, this.currentStreamHeaders));
     }
   }
 
@@ -655,37 +888,46 @@ export class PlaybackEngine {
         }
       }
 
+      const isAudioStream = this.currentIsAudioOnly || (v.videoWidth === 0 && v.videoHeight === 0);
       const width = v.videoWidth || 1920;
       const height = v.videoHeight || 1080;
-      let resLabel = `${width}x${height}`;
-      if (height >= 2160 || width >= 3840) resLabel = '4K UHD (2160p)';
-      else if (height >= 1080) resLabel = 'Full HD (1080p)';
-      else if (height >= 720) resLabel = 'HD (720p)';
-      else if (height > 0) resLabel = 'SD';
+      let resLabel = isAudioStream ? 'Audio Only' : `${width}x${height}`;
+      if (!isAudioStream) {
+        if (height >= 2160 || width >= 3840) resLabel = '4K UHD (2160p)';
+        else if (height >= 1080) resLabel = 'Full HD (1080p)';
+        else if (height >= 720) resLabel = 'HD (720p)';
+        else if (height > 0) resLabel = 'SD';
+      }
 
       let hdrType = 'SDR';
       const lower = this.currentUrl.toLowerCase();
-      if (lower.includes('hdr10')) hdrType = 'HDR10';
-      else if (lower.includes('hlg')) hdrType = 'HLG';
-      else if (lower.includes('dolby') || lower.includes('sintel')) {
-        hdrType = 'Dolby Vision / Atmos';
+      if (!isAudioStream) {
+        if (lower.includes('hdr10')) hdrType = 'HDR10';
+        else if (lower.includes('hlg')) hdrType = 'HLG';
+        else if (lower.includes('dolby') || lower.includes('sintel')) {
+          hdrType = 'Dolby Vision / Atmos';
+        }
       }
 
       const roundedBuf = Math.round(bufferSecs * 2) / 2;
       const dropped = (v as any).webkitDroppedFrameCount || 0;
-      const estBitrate = height >= 2160 ? 16500 : height >= 1080 ? 6400 : 3800;
+      const estBitrate = isAudioStream ? 192 : height >= 2160 ? 16500 : height >= 1080 ? 6400 : 3800;
       const nextHash = `${resLabel}:${roundedBuf}:${dropped}:${this.activeEngineName}:${hdrType}`;
       if (nextHash === lastHash) return;
       lastHash = nextHash;
 
       const metrics: StreamMetrics = {
         resolution: resLabel,
-        fps: 60,
+        fps: isAudioStream ? 0 : 60,
         bitrateKbps: estBitrate,
         droppedFrames: dropped,
         bufferSecs: roundedBuf,
-        videoCodec: height >= 2160 ? 'HEVC / H.265 Main 10' : 'AVC / H.264 High',
-        audioCodec: 'AAC-LC / Dolby Atmos Passthrough',
+        videoCodec: isAudioStream
+          ? 'Live Radio'
+          : height >= 2160
+          ? 'HEVC / H.265 Main 10'
+          : 'AVC / H.264 High',
+        audioCodec: isAudioStream ? 'MP3 / AAC Stereo' : 'AAC-LC / Dolby Atmos Passthrough',
         hdrType,
         engine: this.activeEngineName,
       };
@@ -790,6 +1032,7 @@ export class PlaybackEngine {
     clearInterval(this.stallTimer);
     clearInterval(this.metricsTimer);
     clearTimeout(this.failureTimer);
+    clearTimeout(this.transientRetryTimer);
     this.detachVideoEvents();
     this.cleanupSecondaryEngines();
     if (this.video) {
