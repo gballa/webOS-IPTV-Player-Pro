@@ -8,6 +8,7 @@ import {
   VodItem,
 } from '../types/iptv';
 import { inferChannelGroup, normalizeGroupName } from './PlaylistParser';
+import { isIntrinsicAdultText } from './ParentalService';
 
 export interface JsonPortalPresetOption {
   id: JsonPortalPresetId;
@@ -945,6 +946,12 @@ export class JsonPortalService {
       const explicitNum = Number(entry.num || entry.number || entry.tvg_chno);
       const finalNum = Number.isFinite(explicitNum) && explicitNum > 0 ? explicitNum : chNum;
 
+      const isAdult =
+        Number(entry.is_adult) === 1 ||
+        entry.is_adult === '1' ||
+        isIntrinsicAdultText(group) ||
+        isIntrinsicAdultText(clarifiedName);
+
       channels.push({
         id: `jp-${sourceId || 'src'}-${String(entry.id ?? chNum)}-${chNum}`,
         num: finalNum,
@@ -956,6 +963,7 @@ export class JsonPortalService {
         streamHeaders: storedDiffHeaders,
         portalChannelId: rawId || undefined,
         isAudioOnly: isAudioOnly || undefined,
+        ...(isAdult ? { isAdult: true } : {}),
         epgId:
           entry.epg_id || entry.tvg_id
             ? String(entry.epg_id || entry.tvg_id)

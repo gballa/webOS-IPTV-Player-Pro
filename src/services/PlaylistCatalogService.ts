@@ -15,6 +15,7 @@ export interface CatalogData {
   movies: VodItem[];
   series: VodItem[];
   groups: string[];
+  liveCategoryOrder?: string[];
   vodCategoryOrder?: string[];
   seriesCategoryOrder?: string[];
 }
@@ -52,6 +53,7 @@ export function stampCatalogWithSourceId(catalog: CatalogData, sourceId: string)
     movies,
     series,
     groups: catalog.groups,
+    liveCategoryOrder: catalog.liveCategoryOrder,
     vodCategoryOrder: catalog.vodCategoryOrder,
     seriesCategoryOrder: catalog.seriesCategoryOrder,
   };
@@ -224,6 +226,7 @@ export class PlaylistCatalogService {
           name: nextName,
           type: 'xtream',
           xtreamConfig: { host, user, pass },
+          liveCategoryOrder: fullCatalog.liveCategoryOrder,
           vodCategoryOrder: fullCatalog.vodCategoryOrder,
           seriesCategoryOrder: fullCatalog.seriesCategoryOrder,
           enabled: existing ? existing.enabled : true,

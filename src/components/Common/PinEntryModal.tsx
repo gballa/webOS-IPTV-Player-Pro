@@ -6,7 +6,7 @@ import { useTranslation } from '../../i18n';
 interface PinEntryModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (temporaryUnlockSession?: boolean) => void;
+  onSuccess: () => void;
   correctPin: string;
   title?: string;
   description?: string;
@@ -26,10 +26,9 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isShaking, setIsShaking] = useState(false);
-  const [rememberSession, setRememberSession] = useState(true);
-  const [keypadIndex, setKeypadIndex] = useState(0); // 0-9, 10: Clear, 11: Backspace
+  const [keypadIndex, setKeypadIndex] = useState(0); // 0-8: digits 1-9, 9: Clear, 10: 0, 11: Backspace
 
-  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const buttonRefs = useRef<(HTMLElement | null)[]>([]);
 
   // Reset state when opening
   useEffect(() => {
@@ -38,8 +37,20 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
       setError(null);
       setIsShaking(false);
       setKeypadIndex(0);
+      requestAnimationFrame(() => {
+        const firstKey = buttonRefs.current[0];
+        firstKey?.focus();
+        if (firstKey) globalRemote.applyVisualFocus(firstKey);
+      });
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const target = buttonRefs.current[keypadIndex];
+    target?.focus();
+    if (target) globalRemote.applyVisualFocus(target);
+  }, [isOpen, keypadIndex]);
 
   const handleDigit = (digit: string) => {
     if (pin.length >= 4) return;
@@ -51,7 +62,7 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
       if (newPin === correctPin) {
         // Success
         setTimeout(() => {
-          onSuccess(rememberSession);
+          onSuccess();
           onClose();
         }, 150);
       } else {
@@ -93,16 +104,22 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
           onClose();
           break;
         case 'LEFT':
-          setKeypadIndex((prev) => (prev > 0 ? prev - 1 : 11));
+          setKeypadIndex((prev) => {
+            const rowStart = Math.floor(prev / 3) * 3;
+            return Math.max(rowStart, prev - 1);
+          });
           break;
         case 'RIGHT':
-          setKeypadIndex((prev) => (prev < 11 ? prev + 1 : 0));
+          setKeypadIndex((prev) => {
+            const rowEnd = Math.min(Math.floor(prev / 3) * 3 + 2, 11);
+            return Math.min(rowEnd, prev + 1);
+          });
           break;
         case 'UP':
-          setKeypadIndex((prev) => (prev >= 3 ? prev - 3 : prev));
+          setKeypadIndex((prev) => prev >= 3 ? prev - 3 : prev);
           break;
         case 'DOWN':
-          setKeypadIndex((prev) => (prev <= 8 ? prev + 3 : prev));
+          setKeypadIndex((prev) => prev <= 8 ? prev + 3 : prev);
           break;
         case 'ENTER':
           if (keypadIndex >= 0 && keypadIndex <= 8) {
@@ -119,7 +136,7 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
     }, true);
 
     return () => unsubscribe();
-  }, [isOpen, pin, keypadIndex, correctPin, rememberSession]);
+  }, [isOpen, pin, keypadIndex, correctPin]);
 
   if (!isOpen) return null;
 
@@ -217,7 +234,10 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
                 key={btn.key}
                 ref={(el) => { buttonRefs.current[idx] = el; }}
                 type="button"
+                aria-label={btn.label}
+                onFocus={() => setKeypadIndex(idx)}
                 onClick={() => {
+                  setKeypadIndex(idx);
                   if (btn.action) {
                     btn.action();
                   } else if (btn.value) {
@@ -236,18 +256,9 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
           })}
         </div>
 
-        {/* Session Unlock Option */}
-        <div className="w-full pt-2 border-t border-white/10 flex items-center justify-between text-xs text-zinc-400 gap-2">
-          <label className="flex items-center space-x-2 cursor-pointer hover:text-white transition-colors min-w-0">
-            <input
-              type="checkbox"
-              checked={rememberSession}
-              onChange={(e) => setRememberSession(e.target.checked)}
-              className="w-4 h-4 rounded border-white/20 accent-[var(--tv-accent)] shrink-0"
-            />
-            <span className="text-[11px] truncate">{t('pin.keepUnlockedSession')}</span>
-          </label>
-
+        {/* Session Unlock Guidance */}
+        <div className="w-full pt-2 border-t border-white/10 flex items-start justify-between text-xs text-zinc-400 gap-3">
+          <p className="text-[11px] leading-relaxed min-w-0">{t('pin.sessionHint')}</p>
           <span className="text-[10px] font-mono text-zinc-500 shrink-0">{t('pin.remoteHint')}</span>
         </div>
       </div>

@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useCallback, useMemo, Suspense } from 'react';
 import { Channel, Program, VodItem, AppTab, AppSettings, PlaylistSource } from './types/iptv';
 import { StorageService, ACCENT_OPTIONS } from './services/StorageService';
+import { ParentalService } from './services/ParentalService';
 import { IndexedDbService } from './services/IndexedDbService';
 import { CacheManagerService } from './services/CacheManagerService';
 import { DnsService } from './services/DnsService';
 import { JsonPortalService } from './services/JsonPortalService';
 import { EpgWorkerClient } from './workers/epg-worker';
-import { DEFAULT_CHANNELS, generateSyntheticEpg, SAMPLE_VOD } from './services/DefaultChannels';
+import { XtreamService } from './services/XtreamService';
+import { DEFAULT_CHANNELS, SAMPLE_VOD } from './services/DefaultChannels';
 import { globalRemote, RemoteEvent } from './services/RemoteController';
 import { LanCompanionService } from './services/LanCompanionService';
 import {
@@ -66,6 +68,47 @@ function getAccentRgb(hex: string, id: string): string {
   return '0, 210, 255';
 }
 
+export function computeCompanionPollDelayMs(opts: {
+  online: boolean;
+  isFullscreenPlayer: boolean;
+  activePhoneCount?: number;
+  hasPendingJob?: boolean;
+  isHidden?: boolean;
+}): number {
+  if (opts.isHidden) return 15000;
+  if (!opts.online) return 10000;
+  if (opts.hasPendingJob) return 1500;
+  if (opts.isFullscreenPlayer && (opts.activePhoneCount || 0) === 0) return 10000;
+  return 2500;
+}
+
+function indexProgramsByChannel(programs: readonly Program[]): Map<string, Program[]> {
+  const map = new Map<string, Program[]>();
+  for (let i = 0; i < programs.length; i++) {
+    const prog = programs[i];
+    const bucket = map.get(prog.channelId);
+    if (bucket) {
+      bucket.push(prog);
+    } else {
+      map.set(prog.channelId, [prog]);
+    }
+  }
+  map.forEach((bucket) => {
+    if (bucket.length <= 1) return;
+    let sorted = true;
+    for (let i = 1; i < bucket.length; i++) {
+      if (bucket[i].start < bucket[i - 1].start) {
+        sorted = false;
+        break;
+      }
+    }
+    if (!sorted) {
+      bucket.sort((a, b) => a.start - b.start);
+    }
+  });
+  return map;
+}
+
 export default function App() {
   const { t, setLocale } = useTranslation();
   // App state with high-capacity IndexedDB fallback
@@ -82,9 +125,11 @@ export default function App() {
   >('sources');
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => StorageService.getFavoriteIds());
   const [recentIds, setRecentIds] = useState<string[]>(() => StorageService.getRecentChannelIds());
-  const [programs, setPrograms] = useState<Program[]>(() =>
-    generateSyntheticEpg(DEFAULT_CHANNELS.slice(0, 30))
-  );
+  const [programs, setPrograms] = useState<Program[]>([]);
+  const [isEpgRefreshing, setIsEpgRefreshing] = useState(false);
+  const [epgRefreshNotice, setEpgRefreshNotice] = useState<string | null>(null);
+  const epgRefreshSequenceRef = React.useRef(0);
+  const autoEpgSignatureRef = React.useRef('');
   const [vodMovies, setVodMovies] = useState<VodItem[]>(() => {
     const initialPlaylists = StorageService.getPlaylists();
     const hasReal = initialPlaylists.some((p) => p.id !== 'default-curated');
@@ -138,8 +183,19 @@ export default function App() {
           : loaded;
         if (cleaned.length > 0) {
           setChannels(cleaned);
-          if (!currentChannel || currentChannel.id === DEFAULT_CHANNELS[0].id) {
-            setCurrentChannel(cleaned[0]);
+          const firstSafe =
+            cleaned.find(
+              (c) =>
+                !ParentalService.isChannelLocked(c, settings) &&
+                !ParentalService.isChannelCategoryHidden(c, settings)
+            ) || cleaned[0];
+          if (
+            !currentChannel ||
+            currentChannel.id === DEFAULT_CHANNELS[0].id ||
+            ParentalService.isChannelLocked(currentChannel, settings) ||
+            ParentalService.isChannelCategoryHidden(currentChannel, settings)
+          ) {
+            setCurrentChannel(firstSafe);
           }
           if (cleaned.length !== loaded.length) {
             IndexedDbService.saveChannels(cleaned, true);
@@ -185,9 +241,16 @@ export default function App() {
       }, remaining);
     });
 
-    // Initialize webOS Cache Manager periodic maintenance
+    // Initialize webOS Cache Manager periodic maintenance (strip any legacy synthetic EPG entries)
     CacheManagerService.init((filteredProgs) => {
-      setPrograms(filteredProgs);
+      setPrograms(
+        filteredProgs.filter(
+          (p) =>
+            p &&
+            !p.id.startsWith('prog-gen-') &&
+            !p.id.startsWith('synth-')
+        )
+      );
     });
 
     // Initialize Smart DNS, Luna Keep-Alive & Bundled Service Resolver
@@ -254,7 +317,15 @@ export default function App() {
 
   // Navigation
   const [activeTab, setActiveTab] = useState<AppTab>('home');
-  const [currentChannel, setCurrentChannel] = useState<Channel>(() => channels[0] || DEFAULT_CHANNELS[0]);
+  const [currentChannel, setCurrentChannel] = useState<Channel>(
+    () =>
+      channels.find(
+        (c) =>
+          !ParentalService.isChannelLocked(c, settings) &&
+          !ParentalService.isChannelCategoryHidden(c, settings)
+      ) || channels[0] || DEFAULT_CHANNELS[0]
+  );
+  const [activeLiveChannel, setActiveLiveChannel] = useState<Channel | null>(null);
   const [isFullscreenPlayer, setIsFullscreenPlayer] = useState(false);
   const [isRemoteSimOpen, setIsRemoteSimOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -312,18 +383,72 @@ export default function App() {
   }, [settings]);
 
   const [unlockedParentalGroups, setUnlockedParentalGroups] = useState<Set<string>>(() => new Set());
+  const handleUnlockParentalGroup = useCallback((groupName: string) => {
+    const normalized = groupName.trim();
+    if (!normalized) return;
+    setUnlockedParentalGroups((prev) =>
+      prev.has(normalized) ? prev : new Set([...prev, normalized])
+    );
+  }, []);
+  const handleRelockParentalGroups = useCallback(() => {
+    setUnlockedParentalGroups((prev) => (prev.size > 0 ? new Set() : prev));
+  }, []);
 
-  // Check if channel is locked by parental control settings
+  // Keep PIN unlocks in Live TV, Favorites, and fullscreen playback; relock after leaving them.
+  useEffect(() => {
+    if (activeTab !== 'live' && activeTab !== 'favorites' && !isFullscreenPlayer) {
+      setUnlockedParentalGroups((prev) => (prev.size > 0 ? new Set() : prev));
+    }
+  }, [activeTab, isFullscreenPlayer]);
+
+  useEffect(() => {
+    setUnlockedParentalGroups((prev) => (prev.size > 0 ? new Set() : prev));
+  }, [settings.parentalControlActive, settings.lockedCategories]);
+
+  // Ensure activeLiveChannel and currentChannel are never left pointing at a locked 18+ channel
+  useEffect(() => {
+    if (
+      activeLiveChannel &&
+      (ParentalService.isChannelLocked(activeLiveChannel, settings, unlockedParentalGroups) ||
+        ParentalService.isChannelCategoryHidden(activeLiveChannel, settings))
+    ) {
+      setActiveLiveChannel(null);
+      setIsFullscreenPlayer(false);
+    }
+    if (
+      currentChannel &&
+      (ParentalService.isChannelLocked(currentChannel, settings, unlockedParentalGroups) ||
+        ParentalService.isChannelCategoryHidden(currentChannel, settings))
+    ) {
+      const safeFallback =
+        channels.find(
+          (c) =>
+            !ParentalService.isChannelLocked(c, settings, unlockedParentalGroups) &&
+            !ParentalService.isChannelCategoryHidden(c, settings)
+        ) ||
+        channels[0];
+      if (safeFallback && safeFallback.id !== currentChannel.id) {
+        setCurrentChannel(safeFallback);
+      }
+    }
+  }, [activeLiveChannel, currentChannel, channels, settings, unlockedParentalGroups]);
+
+  // Check if channel is locked by parental control settings (Single Source of Truth)
   const isChannelLockedByParental = useCallback(
-    (channel: Channel) => {
-      if (!settings.parentalControlActive) return false;
-      const groupName = channel?.group || '';
-      if (groupName && unlockedParentalGroups.has(groupName)) return false;
-      const lockedList = Array.isArray(settings.lockedCategories) ? settings.lockedCategories : [];
-      return lockedList.some((k) => typeof k === 'string' && groupName.toLowerCase().includes(k.toLowerCase()));
-    },
-    [settings.parentalControlActive, settings.lockedCategories, unlockedParentalGroups]
+    (channel: Channel) => ParentalService.isChannelLocked(channel, settings, unlockedParentalGroups),
+    [settings, unlockedParentalGroups]
   );
+
+  const channelByNum = useMemo(() => {
+    const map = new Map<number, Channel>();
+    for (let i = 0; i < channels.length; i++) {
+      const ch = channels[i];
+      if (!map.has(ch.num) && !ParentalService.isChannelCategoryHidden(ch, settings)) {
+        map.set(ch.num, ch);
+      }
+    }
+    return map;
+  }, [channels, settings.hiddenCategoriesByPlaylist]);
 
   // Jump to channel directly by remote number keys
   const handleGlobalNumberInput = useCallback(
@@ -334,14 +459,19 @@ export default function App() {
         globalNumberTimeoutRef.current = setTimeout(() => {
           const targetNum = parseInt(updated, 10);
           const match =
-            channels.find((c) => c.num === targetNum) ||
-            channels.find((c) => c.num.toString().startsWith(updated));
+            channelByNum.get(targetNum) ||
+            channels.find(
+              (c) =>
+                c.num.toString().startsWith(updated) &&
+                !ParentalService.isChannelCategoryHidden(c, settings)
+            );
           if (match) {
             if (isChannelLockedByParental(match)) {
               setPendingGlobalChannel(match);
               setIsGlobalPinOpen(true);
             } else {
               setCurrentChannel(match);
+              setActiveLiveChannel(match);
               setIsFullscreenPlayer(true);
             }
           }
@@ -350,7 +480,7 @@ export default function App() {
         return updated;
       });
     },
-    [channels, isChannelLockedByParental]
+    [channels, channelByNum, isChannelLockedByParental, settings]
   );
 
   const ALL_TABS: { id: AppTab; title: string; num: number }[] = useMemo(() => [
@@ -423,20 +553,19 @@ export default function App() {
     document.documentElement.style.setProperty('--tv-font-scale', (settings.fontScale || 1).toString());
   }, [settings]);
 
-  // Regenerate synthetic EPG off-main-thread via Web Worker (capped at 60 channels to keep TV RAM low)
+  // Keep only genuine provider EPG entries for active channels (never generate synthetic dummy EPG blocks)
   useEffect(() => {
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      EpgWorkerClient.generateSyntheticEpg(channels.slice(0, 60), 60).then((generated) => {
-        if (!cancelled && generated.length > 0) {
-          setPrograms(generated as Program[]);
-        }
-      });
-    }, 600);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
+    const liveChannelIds = new Set(channels.map((channel) => channel.id));
+    setPrograms((previous) => {
+      const cleaned = previous.filter(
+        (program) =>
+          program &&
+          !program.id.startsWith('prog-gen-') &&
+          !program.id.startsWith('synth-') &&
+          liveChannelIds.has(program.channelId)
+      );
+      return cleaned.length === previous.length ? previous : cleaned;
+    });
   }, [channels]);
 
   // Toggle favorite
@@ -448,20 +577,36 @@ export default function App() {
   // Channel select
   const handleSelectChannel = useCallback(
     (channel: Channel, goFullscreen: boolean = false, bypassParental: boolean = false) => {
-      if (goFullscreen && !bypassParental && isChannelLockedByParental(channel)) {
+      if (ParentalService.isChannelCategoryHidden(channel, settings)) return;
+      if (!bypassParental && ParentalService.isChannelLocked(channel, settings, unlockedParentalGroups)) {
         setPendingGlobalChannel(channel);
         setIsGlobalPinOpen(true);
         return;
       }
       setCurrentChannel(channel);
+      setActiveLiveChannel(channel);
       StorageService.addRecentChannel(channel.id);
       setRecentIds(StorageService.getRecentChannelIds());
       if (goFullscreen) {
         setIsFullscreenPlayer(true);
       }
     },
-    [isChannelLockedByParental]
+    [settings, unlockedParentalGroups]
   );
+
+  const handleReorderChannels = useCallback((reordered: Channel[]) => {
+    setChannels((prev) => {
+      let next = reordered;
+      if (reordered.length > 0 && reordered.length < prev.length) {
+        const subsetIds = new Set(reordered.map((c) => c.id));
+        let cursor = 0;
+        next = prev.map((ch) => (subsetIds.has(ch.id) ? reordered[cursor++] : ch));
+      }
+      StorageService.saveChannels(next);
+      IndexedDbService.saveChannels(next, true);
+      return next;
+    });
+  }, []);
 
   // VOD item play (forwards sourceId and custom streamHeaders for authenticated streams)
   const handlePlayVod = useCallback((item: VodItem, streamUrl?: string) => {
@@ -498,6 +643,7 @@ export default function App() {
       streamUrl: channel.streamUrl,
     };
     setCurrentChannel(catchupChannel);
+    setActiveLiveChannel(catchupChannel);
     setIsFullscreenPlayer(true);
   }, []);
 
@@ -611,17 +757,176 @@ export default function App() {
     return () => unsubscribe();
   }, [isFullscreenPlayer, showOnboarding, isGlobalPinOpen, isRemoteSimOpen, isSearchOpen, isQuickSwitcherOpen, activeTab, currentChannel, ALL_TABS, handleToggleFavorite, handleCycleTab, handleGlobalNumberInput]);
 
-  // Find active program for current channel
+  // Pre-index EPG programs once so channel switches perform O(1) Map lookups
+  const programsByChannel = useMemo(() => indexProgramsByChannel(programs), [programs]);
+
+  // Find active program for current channel in O(1) wrt catalog size
   const { currentProgram, nextProgram } = useMemo(() => {
+    const chProgs = programsByChannel.get(currentChannel.id);
+    if (!chProgs || chProgs.length === 0) {
+      return { currentProgram: undefined, nextProgram: undefined };
+    }
     const now = Date.now();
-    const chProgs = programs.filter(p => p.channelId === currentChannel.id);
-    const curr = chProgs.find(p => p.start <= now && p.end > now) || chProgs[0];
-    const nxt = chProgs.find(p => p.start >= now);
-    return { currentProgram: curr, nextProgram: nxt };
-  }, [currentChannel.id, programs]);
+    let curr: Program | undefined;
+    let nxt: Program | undefined;
+    for (let i = 0; i < chProgs.length; i++) {
+      const p = chProgs[i];
+      if (!curr && p.start <= now && p.end > now) {
+        curr = p;
+      }
+      if (!nxt && p.start >= now) {
+        nxt = p;
+      }
+      if (curr && nxt) break;
+    }
+    return { currentProgram: curr || chProgs[0], nextProgram: nxt };
+  }, [currentChannel.id, programsByChannel]);
 
   const defaultChannelIds = useMemo(() => new Set(DEFAULT_CHANNELS.map((c) => c.id)), []);
   const sampleVodIds = useMemo(() => new Set(SAMPLE_VOD.map((v) => v.id)), []);
+  const refreshXtreamEpg = useCallback(async () => {
+    const requestSequence = ++epgRefreshSequenceRef.current;
+    const sources = playlists.filter((source) => source.enabled && source.type === 'xtream' && source.xtreamConfig);
+    if (sources.length === 0) {
+      setEpgRefreshNotice(t('epg.noXtreamSources'));
+      return;
+    }
+
+    setIsEpgRefreshing(true);
+    setEpgRefreshNotice(null);
+    try {
+      const results = await Promise.all(
+        sources.map(async (source) => {
+          const sourceChannels = channels.filter((channel) => channel.sourceId === source.id);
+          if (!sourceChannels.length || !source.xtreamConfig) {
+            return { channelIds: [] as string[], programs: [] as Program[], error: false };
+          }
+
+          try {
+            const service = new XtreamService(source.xtreamConfig);
+            const xml = await service.fetchXmltv();
+            const parsed = await EpgWorkerClient.parseXmltv(
+              xml,
+              Date.now() - 2 * 3600000,
+              Date.now() + 48 * 3600000,
+              25000
+            );
+            const internalChannelByEpgId = new Map<string, string>();
+            for (const channel of sourceChannels) {
+              if (channel.epgId?.trim()) {
+                internalChannelByEpgId.set(channel.epgId.trim().toLowerCase(), channel.id);
+              }
+            }
+            const mappedPrograms: Program[] = [];
+            for (const program of parsed) {
+              const channelId = internalChannelByEpgId.get(String(program.channelId).trim().toLowerCase());
+              if (!channelId) continue;
+              mappedPrograms.push({
+                ...program,
+                id: `xtream-epg-${source.id}-${channelId}-${program.start}`,
+                channelId,
+              });
+            }
+            return {
+              channelIds: sourceChannels.map((channel) => channel.id),
+              programs: mappedPrograms,
+              error: false,
+            };
+          } catch {
+            return {
+              channelIds: sourceChannels.map((channel) => channel.id),
+              programs: [] as Program[],
+              error: true,
+            };
+          }
+        })
+      );
+
+      if (requestSequence !== epgRefreshSequenceRef.current) return;
+      setPrograms((previous) => {
+        let next = previous;
+        for (const result of results) {
+          if (!result.channelIds.length) continue;
+          const affected = new Set(result.channelIds);
+          next = next.filter((program) => !affected.has(program.channelId));
+          next = next.concat(result.programs);
+        }
+        return next;
+      });
+
+      const programCount = results.reduce((total, result) => total + result.programs.length, 0);
+      const hadError = results.some((result) => result.error);
+      setEpgRefreshNotice(
+        programCount > 0
+          ? t('epg.programsLoaded', { count: programCount })
+          : hadError
+          ? t('epg.providerUnavailable')
+          : t('epg.noProviderListings')
+      );
+    } catch {
+      if (requestSequence === epgRefreshSequenceRef.current) {
+        setEpgRefreshNotice(t('epg.providerUnavailable'));
+      }
+    } finally {
+      if (requestSequence === epgRefreshSequenceRef.current) {
+        setIsEpgRefreshing(false);
+      }
+    }
+  }, [channels, playlists, t]);
+
+  const autoEpgSignature = playlists
+    .filter((source) => source.enabled && source.type === 'xtream' && source.xtreamConfig)
+    .map((source) => `${source.id}:${source.lastUpdated || 0}`)
+    .join('|');
+
+  useEffect(() => {
+    if (bootPhase !== 'done' || !channels.length || !autoEpgSignature) return;
+    if (autoEpgSignatureRef.current === autoEpgSignature) return;
+    autoEpgSignatureRef.current = autoEpgSignature;
+    void refreshXtreamEpg();
+  }, [bootPhase, channels.length, autoEpgSignature, refreshXtreamEpg]);
+
+  const hasUserPlaylist = useMemo(
+    () => playlists.some((p) => p.id !== 'default-curated'),
+    [playlists]
+  );
+
+  // Strip any leftover DEFAULT_CHANNELS sample IDs from favoriteIds whenever a real playlist is active
+  useEffect(() => {
+    if (!hasUserPlaylist || favoriteIds.length === 0) return;
+    if (favoriteIds.some((id) => defaultChannelIds.has(id))) {
+      const cleaned = favoriteIds.filter((id) => !defaultChannelIds.has(id));
+      setFavoriteIds(cleaned);
+      StorageService.saveFavoriteIds(cleaned);
+    }
+  }, [hasUserPlaylist, favoriteIds, defaultChannelIds]);
+
+  const visibleChannels = useMemo(
+    () => channels.filter((channel) => !ParentalService.isChannelCategoryHidden(channel, settings)),
+    [channels, settings]
+  );
+
+  const safePublicChannels = useMemo(
+    () =>
+      visibleChannels.filter((c) => !ParentalService.isChannelLocked(c, settings, unlockedParentalGroups)),
+    [visibleChannels, settings, unlockedParentalGroups]
+  );
+
+  const safePublicVodItems = useMemo(
+    () =>
+      allVodItems.filter((v) => !ParentalService.isVodLocked(v, settings, unlockedParentalGroups)),
+    [allVodItems, settings, unlockedParentalGroups]
+  );
+
+  const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const favoriteChannels = useMemo(
+    () =>
+      favoriteIdSet.size === 0
+        ? []
+        : safePublicChannels.filter((c) => favoriteIdSet.has(c.id)),
+    [safePublicChannels, favoriteIdSet]
+  );
+
   const [companionNotice, setCompanionNotice] = useState<string | null>(null);
   const companionProcessingRef = React.useRef<string | null>(null);
   const lastCompanionBootRef = React.useRef<string>('');
@@ -654,7 +959,7 @@ export default function App() {
           channels,
           merged.channels,
           res.source.id
-        );
+        ).filter((id) => !defaultChannelIds.has(id));
         if (nextFavs.join('|') !== favoriteIds.join('|')) {
           setFavoriteIds(nextFavs);
           StorageService.saveFavoriteIds(nextFavs);
@@ -665,7 +970,7 @@ export default function App() {
           channels,
           merged.channels,
           res.source.id
-        );
+        ).filter((id) => !defaultChannelIds.has(id));
         if (nextRecents.join('|') !== recentIds.join('|')) {
           setRecentIds(nextRecents);
           StorageService.saveRecentChannelIds(nextRecents);
@@ -682,7 +987,28 @@ export default function App() {
                     c.portalChannelId === currentChannel.portalChannelId
                 )
               : undefined);
-          setCurrentChannel(keepCurrent || res.catalog.channels[0] || merged.channels[0]);
+          const safeDefault =
+            merged.channels.find((c) => !ParentalService.isChannelLocked(c, settings)) ||
+            res.catalog.channels[0] ||
+            merged.channels[0];
+          const chosen =
+            keepCurrent && !ParentalService.isChannelLocked(keepCurrent, settings)
+              ? keepCurrent
+              : safeDefault;
+          setCurrentChannel(chosen);
+          setActiveLiveChannel((prevActive) => {
+            if (!prevActive) return null;
+            return (
+              merged.channels.find((c) => c.id === prevActive.id) ||
+              (prevActive.portalChannelId
+                ? merged.channels.find(
+                    (c) =>
+                      c.sourceId === prevActive.sourceId &&
+                      c.portalChannelId === prevActive.portalChannelId
+                  ) || null
+                : null)
+            );
+          });
         }
         StorageService.saveChannels(merged.channels);
         IndexedDbService.saveChannels(merged.channels, true);
@@ -702,6 +1028,8 @@ export default function App() {
       favoriteIds,
       recentIds,
       currentChannel.id,
+      currentChannel.portalChannelId,
+      currentChannel.sourceId,
       defaultChannelIds,
       sampleVodIds,
     ]
@@ -716,6 +1044,7 @@ export default function App() {
       if (nextPlaylists.length === 0) {
         setChannels(DEFAULT_CHANNELS);
         setCurrentChannel(DEFAULT_CHANNELS[0]);
+        setActiveLiveChannel(null);
         setVodMovies(SAMPLE_VOD.filter((v) => v.type === 'movie'));
         setVodSeries(SAMPLE_VOD.filter((v) => v.type === 'series'));
         StorageService.saveChannels(DEFAULT_CHANNELS);
@@ -729,6 +1058,9 @@ export default function App() {
         if (currentChannel.sourceId === playlistId) {
           setCurrentChannel(safeChannels[0]);
         }
+        setActiveLiveChannel((prevActive) =>
+          prevActive && prevActive.sourceId === playlistId ? null : prevActive
+        );
         StorageService.saveChannels(safeChannels);
         IndexedDbService.saveChannels(safeChannels, true);
 
@@ -752,11 +1084,12 @@ export default function App() {
     });
   }, [playlists, settings.lanPort]);
 
-  // Global Zero-Remote Mobile QR Companion Poller & Auto-Import Pipeline
+  // Global Zero-Remote Mobile QR Companion Poller & Auto-Import Pipeline (Adaptive Backoff)
   const latestCompanionRefs = React.useRef({
     playlists,
     settings,
     showOnboarding,
+    isFullscreenPlayer,
     handleUpsertPlaylistResult,
     handleDeletePlaylist,
   });
@@ -764,151 +1097,199 @@ export default function App() {
     playlists,
     settings,
     showOnboarding,
+    isFullscreenPlayer,
     handleUpsertPlaylistResult,
     handleDeletePlaylist,
   };
+  const companionWakeRef = React.useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    let pollTimer: any = null;
     let noticeTimer: any = null;
+    let pollInFlight = false;
     const lanPort = settings.lanPort || 8080;
 
-    const tick = async () => {
-      if (companionProcessingRef.current) return;
-      const poll = await LanCompanionService.pollPendingJob(lanPort);
-      if (!poll.online) return;
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(tick, delayMs);
+    };
 
-      const cur = latestCompanionRefs.current;
-      const userPlaylistsCount = cur.playlists.filter((p) => p.id !== 'default-curated').length;
-      if (
-        (poll.bootId && poll.bootId !== lastCompanionBootRef.current) ||
-        (userPlaylistsCount > 0 && poll.syncedCount === 0)
-      ) {
-        const synced = await LanCompanionService.syncPlaylists(cur.playlists, lanPort);
-        if (synced?.bootId) lastCompanionBootRef.current = synced.bootId;
+    const tick = async () => {
+      if (cancelled) return;
+      if (companionProcessingRef.current || pollInFlight) {
+        scheduleNext(2500);
+        return;
       }
 
-      if (!poll.pendingJob) return;
-
-      const { jobId, payload } = poll.pendingJob;
-      companionProcessingRef.current = jobId;
-      const mode = payload.action || (payload.targetPlaylistId ? 'edit' : 'add');
-
+      pollInFlight = true;
+      let nextDelayMs = 2500;
       try {
-        await LanCompanionService.reportJobStatus(
-          {
-            jobId,
-            status: 'processing',
-            mode,
-            targetPlaylistId: payload.targetPlaylistId,
-            stage: 'fetching',
-            progress: 15,
-            message:
-              mode === 'delete'
-                ? 'Removing playlist from TV...'
-                : `Applying "${payload.name || payload.type}" on TV...`,
-          },
-          lanPort
-        );
+        const poll = await LanCompanionService.pollPendingJob(lanPort);
+        if (cancelled) return;
 
-        if (mode === 'delete' && payload.targetPlaylistId) {
-          const targetName =
-            cur.playlists.find((p) => p.id === payload.targetPlaylistId)?.name || 'Playlist';
-          cur.handleDeletePlaylist(payload.targetPlaylistId);
-          setCompanionNotice(`Removed "${targetName}" via phone`);
+        nextDelayMs = computeCompanionPollDelayMs({
+          online: poll.online,
+          isFullscreenPlayer: latestCompanionRefs.current.isFullscreenPlayer,
+          activePhoneCount: poll.activePhoneCount,
+          hasPendingJob: Boolean(poll.pendingJob),
+          isHidden: typeof document !== 'undefined' && document.hidden,
+        });
+
+        if (!poll.online) return;
+
+        const cur = latestCompanionRefs.current;
+        const userPlaylistsCount = cur.playlists.filter((p) => p.id !== 'default-curated').length;
+        if (
+          (poll.bootId && poll.bootId !== lastCompanionBootRef.current) ||
+          (userPlaylistsCount > 0 && poll.syncedCount === 0)
+        ) {
+          const synced = await LanCompanionService.syncPlaylists(cur.playlists, lanPort);
+          if (synced?.bootId) lastCompanionBootRef.current = synced.bootId;
+        }
+
+        if (!poll.pendingJob) return;
+
+        const { jobId, payload } = poll.pendingJob;
+        companionProcessingRef.current = jobId;
+        const mode = payload.action || (payload.targetPlaylistId ? 'edit' : 'add');
+
+        try {
           await LanCompanionService.reportJobStatus(
             {
               jobId,
-              status: 'completed',
-              mode: 'delete',
-              targetPlaylistId: payload.targetPlaylistId,
-              stage: 'completed',
-              progress: 100,
-              message: `Removed "${targetName}" from TV.`,
-            },
-            lanPort
-          );
-          await LanCompanionService.ackJob(jobId, lanPort);
-        } else {
-          setCompanionNotice(`Syncing "${payload.name || payload.type}" from phone…`);
-          const res = await PlaylistCatalogService.executeUpsert({
-            payload,
-            existingPlaylists: cur.playlists,
-            settings: cur.settings,
-            onStatus: (stage, msg, prog) => {
-              setCompanionNotice(msg);
-              LanCompanionService.reportJobStatus(
-                {
-                  jobId,
-                  status: 'processing',
-                  mode,
-                  targetPlaylistId: payload.targetPlaylistId,
-                  stage,
-                  progress: prog ? Math.min(92, Math.max(20, Math.round(prog.percent))) : 55,
-                  message: msg,
-                },
-                lanPort
-              );
-            },
-          });
-
-          cur.handleUpsertPlaylistResult(res);
-          if (cur.showOnboarding) {
-            StorageService.setOnboardingCompleted(true);
-            setShowOnboarding(false);
-          }
-
-          const doneMsg = res.metadataOnly
-            ? `Updated "${res.source.name}" on TV.`
-            : `"${res.source.name}" is live on TV (${res.source.channelCount || 0} channels)!`;
-          setCompanionNotice(`✓ ${doneMsg}`);
-
-          await LanCompanionService.reportJobStatus(
-            {
-              jobId,
-              status: 'completed',
+              status: 'processing',
               mode,
               targetPlaylistId: payload.targetPlaylistId,
-              stage: 'completed',
+              stage: 'fetching',
+              progress: 15,
+              message:
+                mode === 'delete'
+                  ? 'Removing playlist from TV...'
+                  : `Applying "${payload.name || payload.type}" on TV...`,
+            },
+            lanPort
+          );
+
+          if (mode === 'delete' && payload.targetPlaylistId) {
+            const targetName =
+              cur.playlists.find((p) => p.id === payload.targetPlaylistId)?.name || 'Playlist';
+            cur.handleDeletePlaylist(payload.targetPlaylistId);
+            setCompanionNotice(`Removed "${targetName}" via phone`);
+            await LanCompanionService.reportJobStatus(
+              {
+                jobId,
+                status: 'completed',
+                mode: 'delete',
+                targetPlaylistId: payload.targetPlaylistId,
+                stage: 'completed',
+                progress: 100,
+                message: `Removed "${targetName}" from TV.`,
+              },
+              lanPort
+            );
+            await LanCompanionService.ackJob(jobId, lanPort);
+          } else {
+            setCompanionNotice(`Syncing "${payload.name || payload.type}" from phone…`);
+            const res = await PlaylistCatalogService.executeUpsert({
+              payload,
+              existingPlaylists: cur.playlists,
+              settings: cur.settings,
+              onStatus: (stage, msg, prog) => {
+                setCompanionNotice(msg);
+                LanCompanionService.reportJobStatus(
+                  {
+                    jobId,
+                    status: 'processing',
+                    mode,
+                    targetPlaylistId: payload.targetPlaylistId,
+                    stage,
+                    progress: prog ? Math.min(92, Math.max(20, Math.round(prog.percent))) : 55,
+                    message: msg,
+                  },
+                  lanPort
+                );
+              },
+            });
+
+            cur.handleUpsertPlaylistResult(res);
+            if (cur.showOnboarding) {
+              StorageService.setOnboardingCompleted(true);
+              setShowOnboarding(false);
+            }
+
+            const doneMsg = res.metadataOnly
+              ? `Updated "${res.source.name}" on TV.`
+              : `"${res.source.name}" is live on TV (${res.source.channelCount || 0} channels)!`;
+            setCompanionNotice(`✓ ${doneMsg}`);
+
+            await LanCompanionService.reportJobStatus(
+              {
+                jobId,
+                status: 'completed',
+                mode,
+                targetPlaylistId: payload.targetPlaylistId,
+                stage: 'completed',
+                progress: 100,
+                playlistId: res.source.id,
+                playlistName: res.source.name,
+                channelCount: res.source.channelCount || 0,
+                message: doneMsg,
+              },
+              lanPort
+            );
+            await LanCompanionService.ackJob(jobId, lanPort);
+          }
+        } catch (err: any) {
+          const errMsg = err?.message || 'Failed to load playlist';
+          setCompanionNotice(`Phone sync failed: ${errMsg}`);
+          await LanCompanionService.reportJobStatus(
+            {
+              jobId,
+              status: 'failed',
+              mode,
+              targetPlaylistId: payload.targetPlaylistId,
+              stage: 'failed',
               progress: 100,
-              playlistId: res.source.id,
-              playlistName: res.source.name,
-              channelCount: res.source.channelCount || 0,
-              message: doneMsg,
+              message: errMsg,
+              error: errMsg,
             },
             lanPort
           );
           await LanCompanionService.ackJob(jobId, lanPort);
+        } finally {
+          companionProcessingRef.current = null;
+          clearTimeout(noticeTimer);
+          noticeTimer = setTimeout(() => setCompanionNotice(null), 5000);
         }
-      } catch (err: any) {
-        const errMsg = err?.message || 'Failed to load playlist';
-        setCompanionNotice(`Phone sync failed: ${errMsg}`);
-        await LanCompanionService.reportJobStatus(
-          {
-            jobId,
-            status: 'failed',
-            mode,
-            targetPlaylistId: payload.targetPlaylistId,
-            stage: 'failed',
-            progress: 100,
-            message: errMsg,
-            error: errMsg,
-          },
-          lanPort
-        );
-        await LanCompanionService.ackJob(jobId, lanPort);
       } finally {
-        companionProcessingRef.current = null;
-        clearTimeout(noticeTimer);
-        noticeTimer = setTimeout(() => setCompanionNotice(null), 5000);
+        pollInFlight = false;
+        scheduleNext(nextDelayMs);
       }
     };
 
-    const interval = setInterval(tick, 2200);
+    companionWakeRef.current = () => {
+      if (!pollInFlight && !companionProcessingRef.current) {
+        scheduleNext(600);
+      }
+    };
+
+    scheduleNext(2500);
     return () => {
-      clearInterval(interval);
+      cancelled = true;
+      companionWakeRef.current = null;
+      clearTimeout(pollTimer);
       clearTimeout(noticeTimer);
     };
   }, [settings.lanPort]);
+
+  // Resume normal 2.5s companion responsiveness promptly after exiting fullscreen playback
+  useEffect(() => {
+    if (!isFullscreenPlayer) {
+      companionWakeRef.current?.();
+    }
+  }, [isFullscreenPlayer]);
 
   const handleImportChannels = (newChannels: Channel[], sourceName: string) => {
     const isDefaultCatalog =
@@ -957,6 +1338,7 @@ export default function App() {
   const handleClearDatabase = useCallback(() => {
     setChannels(DEFAULT_CHANNELS);
     setCurrentChannel(DEFAULT_CHANNELS[0]);
+    setActiveLiveChannel(null);
     setVodMovies(SAMPLE_VOD.filter((v) => v.type === 'movie'));
     setVodSeries(SAMPLE_VOD.filter((v) => v.type === 'series'));
     StorageService.saveChannels(DEFAULT_CHANNELS);
@@ -1102,12 +1484,14 @@ export default function App() {
         <Suspense fallback={<LoadingScreen variant="view" message={t('loader.preparingStream')} />}>
           <VideoPlayer
             channel={currentChannel}
-            channels={channels}
+            channels={visibleChannels}
             playlists={playlists}
             currentProgram={currentProgram}
             nextProgram={nextProgram}
             settings={settings}
             favoriteIds={favoriteIds}
+            unlockedGroups={unlockedParentalGroups}
+            onUnlockGroup={handleUnlockParentalGroup}
             onChannelChange={(ch) => handleSelectChannel(ch, true)}
             onRefreshSource={handleRefreshPortalSource}
             onToggleFavorite={handleToggleFavorite}
@@ -1137,7 +1521,7 @@ export default function App() {
               onOpenRemoteSim={() => setIsRemoteSimOpen(true)}
               onOpenSearch={() => setIsSearchOpen(true)}
               onOpenQuickSwitcher={() => setIsQuickSwitcherOpen(true)}
-              favoritesCount={favoriteIds.length}
+              favoritesCount={favoriteChannels.length}
             />
           )}
 
@@ -1145,9 +1529,9 @@ export default function App() {
           <main className="flex-1 flex overflow-hidden">
             {activeTab === 'home' && (
               <HomeScreen
-                channels={channels}
+                channels={safePublicChannels}
                 programs={programs}
-                vodItems={allVodItems}
+                vodItems={safePublicVodItems}
                 favoriteIds={favoriteIds}
                 recentIds={recentIds}
                 playlists={playlists}
@@ -1180,16 +1564,21 @@ export default function App() {
             <Suspense fallback={<LoadingScreen variant="view" message={t('loader.loadingView')} />}>
               {activeTab === 'live' && (
                 <ChannelBrowser
-                  channels={channels}
+                  channels={visibleChannels}
                   playlists={playlists}
                   programs={programs}
                   favoriteIds={favoriteIds}
                   recentIds={recentIds}
                   currentChannel={currentChannel}
+                  activePlayingChannel={activeLiveChannel}
                   showLivePreview={settings.showLivePreview}
                   settings={settings}
+                  unlockedGroups={unlockedParentalGroups}
+                  onUnlockGroup={handleUnlockParentalGroup}
+                  onRelockGroups={handleRelockParentalGroups}
                   onSelectChannel={handleSelectChannel}
                   onToggleFavorite={handleToggleFavorite}
+                  onReorderChannels={handleReorderChannels}
                   onOpenFullscreen={() => setIsFullscreenPlayer(true)}
                   onBackToHome={() => setActiveTab('home')}
                 />
@@ -1197,11 +1586,15 @@ export default function App() {
 
               {activeTab === 'epg' && (
                 <EpgGuide
-                  channels={channels}
+                  channels={safePublicChannels}
                   programs={programs}
                   currentChannel={currentChannel}
+                  settings={settings}
                   onSelectChannel={handleSelectChannel}
                   onPlayCatchup={handlePlayCatchup}
+                  onRefreshEpg={() => void refreshXtreamEpg()}
+                  isRefreshingEpg={isEpgRefreshing}
+                  epgRefreshNotice={epgRefreshNotice}
                   onBackToHome={() => setActiveTab('home')}
                 />
               )}
@@ -1244,16 +1637,21 @@ export default function App() {
 
               {activeTab === 'favorites' && (
                 <ChannelBrowser
-                  channels={channels.filter(c => favoriteIds.includes(c.id))}
+                  channels={favoriteChannels}
                   playlists={playlists}
                   programs={programs}
                   favoriteIds={favoriteIds}
                   recentIds={recentIds}
                   currentChannel={currentChannel}
+                  activePlayingChannel={activeLiveChannel}
                   showLivePreview={settings.showLivePreview}
                   settings={settings}
+                  unlockedGroups={unlockedParentalGroups}
+                  onUnlockGroup={handleUnlockParentalGroup}
+                  onRelockGroups={handleRelockParentalGroups}
                   onSelectChannel={handleSelectChannel}
                   onToggleFavorite={handleToggleFavorite}
+                  onReorderChannels={handleReorderChannels}
                   onOpenFullscreen={() => setIsFullscreenPlayer(true)}
                   onBackToHome={() => setActiveTab('home')}
                 />
@@ -1343,7 +1741,7 @@ export default function App() {
               setActiveTab(tab);
             }}
             channelsCount={channels.length}
-            favoritesCount={favoriteIds.length}
+            favoritesCount={favoriteChannels.length}
             moviesCount={vodMovies.length}
             seriesCount={vodSeries.length}
             currentChannel={currentChannel}
@@ -1367,9 +1765,10 @@ export default function App() {
           <SearchModal
             isOpen={isSearchOpen}
             onClose={() => setIsSearchOpen(false)}
-            channels={channels}
+            channels={safePublicChannels}
             programs={programs}
-            vodItems={allVodItems}
+            vodItems={safePublicVodItems}
+            settings={settings}
             onSelectChannel={handleSelectChannel}
             onSelectVod={handlePlayVod}
           />

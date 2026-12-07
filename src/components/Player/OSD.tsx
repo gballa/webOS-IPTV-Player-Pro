@@ -6,10 +6,8 @@ import {
   RotateCw,
   Heart,
   List,
-  Subtitles,
   Info,
   ArrowLeft,
-  Calendar,
 } from 'lucide-react';
 import { Channel, Program, StreamMetrics } from '../../types/iptv';
 import { ChannelLogo } from '../Common/ChannelLogo';
@@ -30,7 +28,7 @@ interface OSDProps {
   onSeek: (seconds: number) => void;
   onGoToLive: () => void;
   onToggleFavorite: () => void;
-  onOpenAudioSubs: () => void;
+  onOpenAudioSubs?: () => void;
   onOpenStreamInfo: () => void;
   onOpenChannelPicker: () => void;
   onOpenEpg?: () => void;
@@ -82,10 +80,8 @@ export const OSD: React.FC<OSDProps> = React.memo(({
   onSeek,
   onGoToLive,
   onToggleFavorite,
-  onOpenAudioSubs,
   onOpenStreamInfo,
   onOpenChannelPicker,
-  onOpenEpg,
   onExitPlayer,
   onInteract,
 }) => {
@@ -98,14 +94,20 @@ export const OSD: React.FC<OSDProps> = React.memo(({
   const hdrTag = channel.hdr && channel.hdr !== 'SDR' ? channel.hdr : null;
 
   const epgProgressPct = useMemo(() => {
-    if (!genuineCurrent || !genuineCurrent.start || !genuineCurrent.end || genuineCurrent.end <= genuineCurrent.start) {
+    if (
+      !isVisible ||
+      !genuineCurrent ||
+      !genuineCurrent.start ||
+      !genuineCurrent.end ||
+      genuineCurrent.end <= genuineCurrent.start
+    ) {
       return 0;
     }
     const now = Date.now();
     const elapsed = now - genuineCurrent.start;
     const total = genuineCurrent.end - genuineCurrent.start;
     return Math.max(0, Math.min(100, Math.round((elapsed / total) * 100)));
-  }, [genuineCurrent, currentTime]);
+  }, [isVisible, genuineCurrent, currentTime]);
 
   const formatSecs = (sec: number) => {
     if (!isFinite(sec) || isNaN(sec) || sec <= 0) return '00:00';
@@ -279,7 +281,7 @@ export const OSD: React.FC<OSDProps> = React.memo(({
                 const clickPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                 onSeek(clickPct * duration);
               }}
-              className="relative flex-1 h-1.5 hover:h-2.5 bg-white/20 rounded-full overflow-hidden cursor-pointer transition-all"
+              className="relative flex-1 h-1.5 hover:h-2.5 bg-white/20 rounded-full overflow-hidden cursor-pointer transition-[height]"
             >
               <div
                 className="absolute left-0 top-0 bottom-0 bg-[var(--tv-accent)] rounded-full"
@@ -293,7 +295,7 @@ export const OSD: React.FC<OSDProps> = React.memo(({
         ) : genuineCurrent ? (
           <div className="relative w-full h-[3px] bg-white/15 rounded-full overflow-hidden">
             <div
-              className="absolute left-0 top-0 bottom-0 bg-[var(--tv-accent)] rounded-full transition-all duration-300"
+              className="absolute left-0 top-0 bottom-0 bg-[var(--tv-accent)] rounded-full transition-[width] duration-300"
               style={{ width: `${epgProgressPct}%` }}
             />
           </div>
@@ -373,6 +375,7 @@ export const OSD: React.FC<OSDProps> = React.memo(({
               type="button"
               data-player-control="true"
               data-player-zone="bottom"
+              data-player-channels="true"
               tabIndex={isVisible ? 0 : -1}
               onClick={onOpenChannelPicker}
               className="player-pill-btn px-4 h-11 rounded-full text-xs sm:text-sm font-bold flex items-center space-x-2 shrink-0 cursor-pointer"
@@ -381,21 +384,6 @@ export const OSD: React.FC<OSDProps> = React.memo(({
               <List className="w-4 h-4 shrink-0" />
               <span>{t('player.channelsBtn')}</span>
             </button>
-
-            {onOpenEpg && (
-              <button
-                type="button"
-                data-player-control="true"
-                data-player-zone="bottom"
-                tabIndex={isVisible ? 0 : -1}
-                onClick={onOpenEpg}
-                className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
-                title={t('switcher.epgLabel')}
-                aria-label={t('switcher.epgLabel')}
-              >
-                <Calendar className="w-5 h-5" />
-              </button>
-            )}
 
             <button
               type="button"
@@ -410,19 +398,6 @@ export const OSD: React.FC<OSDProps> = React.memo(({
               <Heart
                 className={`w-5 h-5 ${isFavorite ? 'text-rose-500 fill-rose-500' : ''}`}
               />
-            </button>
-
-            <button
-              type="button"
-              data-player-control="true"
-              data-player-zone="bottom"
-              tabIndex={isVisible ? 0 : -1}
-              onClick={onOpenAudioSubs}
-              className="player-pill-btn w-11 h-11 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
-              title={t('player.audioSub')}
-              aria-label={t('player.audioSub')}
-            >
-              <Subtitles className="w-5 h-5" />
             </button>
 
             <button

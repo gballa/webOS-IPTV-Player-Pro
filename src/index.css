@@ -255,8 +255,9 @@ select:focus {
 .tv-card-focus {
   outline: none;
   position: relative;
-  transition: transform 140ms ease-out, box-shadow 140ms ease-out, border-color 140ms ease-out;
+  transition: transform 120ms ease-out, border-color 120ms ease-out, background-color 120ms ease-out;
   will-change: transform;
+  backface-visibility: hidden;
 }
 
 .tv-card-focus.is-focused,
@@ -268,7 +269,7 @@ select:focus {
     0 0 0 3px var(--tv-accent),
     0 16px 36px rgba(0, 0, 0, 0.55),
     0 0 28px var(--tv-accent-glow) !important;
-  transform: translateY(-2px);
+  transform: translate3d(0, -2px, 0);
   z-index: 45;
 }
 
@@ -277,8 +278,9 @@ select:focus {
   background-color: rgba(13, 18, 30, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: rgba(255, 255, 255, 0.94);
-  transition: transform 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out;
+  transition: transform 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
   will-change: transform;
+  backface-visibility: hidden;
 }
 
 .player-hud .player-pill-btn:hover {
@@ -293,7 +295,7 @@ select:focus {
   color: #090d16 !important;
   border-color: #ffffff !important;
   box-shadow: 0 0 0 3px var(--tv-accent), 0 10px 26px rgba(0, 0, 0, 0.65) !important;
-  transform: scale(1.06);
+  transform: scale3d(1.06, 1.06, 1);
   z-index: 45;
 }
 
@@ -301,12 +303,13 @@ select:focus {
   background-color: #ffffff;
   color: #090d16;
   border: 1px solid #ffffff;
-  transition: transform 120ms ease-out, box-shadow 120ms ease-out;
+  transition: transform 120ms ease-out;
   will-change: transform;
+  backface-visibility: hidden;
 }
 
 .player-hud .player-primary-btn:hover {
-  transform: scale(1.05);
+  transform: scale3d(1.05, 1.05, 1);
 }
 
 .player-hud .player-primary-btn.is-focused,
@@ -316,30 +319,38 @@ select:focus {
   color: #090d16 !important;
   border-color: #ffffff !important;
   box-shadow: 0 0 0 3.5px var(--tv-accent), 0 12px 28px rgba(0, 0, 0, 0.7) !important;
-  transform: scale(1.08);
+  transform: scale3d(1.08, 1.08, 1);
   z-index: 45;
 }
 
-/* Below-the-fold deferred rendering for heavy dashboard shelves */
+/* Below-the-fold deferred rendering for heavy dashboard shelves (with Chromium 53+ contain fallback) */
 .tv-deferred-section {
+  contain: layout style;
   content-visibility: auto;
   contain-intrinsic-size: auto none auto 18rem;
 }
 
-/* Custom scrollbars for TV */
+/* Slim 4px dark OEM LG webOS scrollbars across drawers & lists */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
 ::-webkit-scrollbar {
-  width: clamp(4px, 0.35rem, 8px);
-  height: clamp(4px, 0.35rem, 8px);
+  width: 4px;
+  height: 4px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.2);
-  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--tv-accent);
+  background-color: rgba(255, 255, 255, 0.32);
 }
 
 /* TV Video overlay container */
@@ -358,7 +369,7 @@ video::-webkit-media-controls {
 }
 
 .tv-accent-bg:hover {
-  filter: brightness(1.08);
+  opacity: 0.92;
 }
 
 .tv-accent-text {
@@ -435,11 +446,10 @@ video::-webkit-media-controls {
 /* ==========================================================================
    Snappy Focus & GPU-Composited Loader Keyframes (60fps on LG webOS)
    ========================================================================== */
-.tv-focusable,
-.tv-card-focus {
-  transition-property: border-color, background-color, color;
+.tv-focusable {
+  transition-property: transform, opacity, border-color, background-color, color;
   transition-duration: 75ms;
-  transition-timing-function: linear;
+  transition-timing-function: ease-out;
 }
 
 @keyframes tvOrbitSpin {

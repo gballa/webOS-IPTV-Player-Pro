@@ -1,6 +1,7 @@
 import { Channel, AppSettings, PlaylistSource, ReminderItem, AccentOption } from '../types/iptv';
 import { DEFAULT_CHANNELS } from './DefaultChannels';
 import { DEFAULT_PROXY_TRANSPORT } from './JsonPortalService';
+import { DEFAULT_ADULT_CATEGORIES, DEFAULT_ADULT_VOD_GENRES } from './ParentalService';
 import { detectSystemLocale, resolveSupportedLocale } from '../i18n/utils';
 
 const CHANNELS_KEY = 'webos_iptv_channels_v1';
@@ -10,6 +11,7 @@ const SETTINGS_KEY = 'webos_iptv_settings_v1';
 const FAVORITES_KEY = 'webos_iptv_favorites_v1';
 const RECENT_KEY = 'webos_iptv_recent_channels_v1';
 const REMINDERS_KEY = 'webos_iptv_reminders_v1';
+const CUSTOM_CATEGORY_ORDER_KEY = 'webos_iptv_custom_cat_order_v1';
 
 export const ACCENT_OPTIONS: AccentOption[] = [
   {
@@ -80,15 +82,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aggressiveBufferManagement: true,
   autoRecoveryRetries: 3,
   parentalPin: '0000',
-  parentalControlActive: false,
-  lockedCategories: ['Adult', 'XXX', '18+', 'For Adults'],
-  lockedVodGenres: ['Adult', '18+'],
+  parentalControlActive: true,
+  adultLockMigratedV1: true,
+  lockedCategories: [...DEFAULT_ADULT_CATEGORIES],
+  hiddenCategoriesByPlaylist: {},
+  lockedVodGenres: [...DEFAULT_ADULT_VOD_GENRES],
   lockedChannelIds: [],
   hideLockedContent: false,
   sleepTimerMinutes: 0,
   lanPort: 8080,
   activeLanguage: 'en',
   showLivePreview: true,
+  radioInterface: 'vinyl_studio',
+  radioVisualizerActive: true,
   accentColor: 'teal',
   accentColorHex: '#00d2ff',
   accentColorRgb: '0, 210, 255',
@@ -166,18 +172,53 @@ export class StorageService {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          return {
+          const baseLockedCats = Array.isArray(parsed.lockedCategories)
+            ? parsed.lockedCategories.filter((c: unknown): c is string => typeof c === 'string')
+            : [...DEFAULT_ADULT_CATEGORIES];
+          const baseLockedVod = Array.isArray(parsed.lockedVodGenres)
+            ? parsed.lockedVodGenres.filter((g: unknown): g is string => typeof g === 'string')
+            : [...DEFAULT_ADULT_VOD_GENRES];
+          const hiddenCategoriesByPlaylist =
+            parsed.hiddenCategoriesByPlaylist &&
+            typeof parsed.hiddenCategoriesByPlaylist === 'object' &&
+            !Array.isArray(parsed.hiddenCategoriesByPlaylist)
+              ? Object.fromEntries(
+                  Object.entries(parsed.hiddenCategoriesByPlaylist).map(([playlistId, groups]) => [
+                    playlistId,
+                    Array.isArray(groups)
+                      ? [...new Set(groups.filter((group): group is string => typeof group === 'string' && group.trim().length > 0))]
+                      : [],
+                  ])
+                )
+              : {};
+
+          const needsAdultMigration = parsed.adultLockMigratedV1 !== true;
+          const mergedLockedCats = needsAdultMigration
+            ? Array.from(new Set([...baseLockedCats, ...DEFAULT_ADULT_CATEGORIES]))
+            : baseLockedCats;
+          const mergedLockedVod = needsAdultMigration
+            ? Array.from(new Set([...baseLockedVod, ...DEFAULT_ADULT_VOD_GENRES]))
+            : baseLockedVod;
+
+          const validRadioStyles = ['vinyl_studio', 'spectrum_pulse', 'analog_tuner', 'minimal_zen'];
+          const resolved: AppSettings = {
             ...DEFAULT_SETTINGS,
             ...parsed,
+            radioInterface: validRadioStyles.includes(parsed.radioInterface)
+              ? parsed.radioInterface
+              : DEFAULT_SETTINGS.radioInterface,
+            radioVisualizerActive:
+              typeof parsed.radioVisualizerActive === 'boolean'
+                ? parsed.radioVisualizerActive
+                : true,
+            parentalControlActive: needsAdultMigration ? true : Boolean(parsed.parentalControlActive),
+            adultLockMigratedV1: true,
             activeLanguage: parsed.activeLanguage
               ? resolveSupportedLocale(parsed.activeLanguage)
               : detectSystemLocale(),
-            lockedCategories: Array.isArray(parsed.lockedCategories)
-              ? parsed.lockedCategories.filter((c: unknown): c is string => typeof c === 'string')
-              : DEFAULT_SETTINGS.lockedCategories,
-            lockedVodGenres: Array.isArray(parsed.lockedVodGenres)
-              ? parsed.lockedVodGenres.filter((g: unknown): g is string => typeof g === 'string')
-              : DEFAULT_SETTINGS.lockedVodGenres,
+            lockedCategories: mergedLockedCats,
+            lockedVodGenres: mergedLockedVod,
+            hiddenCategoriesByPlaylist,
             proxyTransport: {
               ...DEFAULT_PROXY_TRANSPORT,
               ...(parsed.proxyTransport && typeof parsed.proxyTransport === 'object'
@@ -192,6 +233,16 @@ export class StorageService {
                 : DEFAULT_PROXY_TRANSPORT.offlinePlaceholderPatterns,
             },
           };
+
+          if (needsAdultMigration) {
+            try {
+              localStorage.setItem(SETTINGS_KEY, JSON.stringify(resolved));
+            } catch {
+              // ignore storage write failures
+            }
+          }
+
+          return resolved;
         }
       }
     } catch {
@@ -211,19 +262,73 @@ export class StorageService {
     }
   }
 
+  private static hasUserPlaylistStored(): boolean {
+    try {
+      const raw = localStorage.getItem(PLAYLISTS_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      return (
+        Array.isArray(parsed) &&
+        parsed.some((p: PlaylistSource) => p && p.id !== 'default-curated')
+      );
+    } catch {
+      return false;
+    }
+  }
+
   static getFavoriteIds(): string[] {
+    const hasRealPlaylist = this.hasUserPlaylistStored();
     try {
       const raw = localStorage.getItem(FAVORITES_KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((id): id is string => typeof id === 'string');
+          if (hasRealPlaylist) {
+            const defaultIds = new Set(DEFAULT_CHANNELS.map((c) => c.id));
+            return valid.filter((id) => !defaultIds.has(id));
+          }
+          return valid;
+        }
+      }
     } catch {
       // ignore
     }
-    return DEFAULT_CHANNELS.filter(c => c.isFavorite).map(c => c.id);
+    if (hasRealPlaylist) {
+      return [];
+    }
+    return DEFAULT_CHANNELS.filter((c) => c.isFavorite).map((c) => c.id);
   }
 
   static saveFavoriteIds(ids: string[]): void {
     try {
       localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
+    } catch {
+      // ignore
+    }
+  }
+
+  static getCustomCategoryOrder(): string[] {
+    try {
+      const raw = localStorage.getItem(CUSTOM_CATEGORY_ORDER_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((g): g is string => typeof g === 'string' && g.length > 0);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  static saveCustomCategoryOrder(order: string[]): void {
+    try {
+      const cleaned = Array.isArray(order)
+        ? order.filter((g): g is string => typeof g === 'string' && g.length > 0)
+        : [];
+      localStorage.setItem(CUSTOM_CATEGORY_ORDER_KEY, JSON.stringify(cleaned));
     } catch {
       // ignore
     }

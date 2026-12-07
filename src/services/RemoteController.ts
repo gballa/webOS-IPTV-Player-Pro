@@ -31,17 +31,40 @@ export interface RemoteEvent {
   readonly propagationStopped?: boolean;
 }
 
+export type DirectionalAction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT';
+
+function isDirectionalAction(action: RemoteAction): action is DirectionalAction {
+  return action === 'UP' || action === 'DOWN' || action === 'LEFT' || action === 'RIGHT';
+}
+
+/** Minimum cadence (ms) for held directional D-pad auto-repeats (~20Hz, never >1 per 60fps frame). Single taps remain 0ms instant. */
+export const DIRECTIONAL_REPEAT_MIN_MS = 50;
+
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [tabindex]:not([tabindex="-1"]), a[href], input:not([disabled]):not([type="hidden"]):not([type="file"]), select:not([disabled]), textarea:not([disabled]), .tv-focusable:not([disabled]), .tv-card-focus:not([disabled])';
 
+const MODAL_SELECTOR =
+  '[role="dialog"], [data-tv-modal="true"], .tv-modal-container, div.fixed.inset-0.z-50';
+
 function isFocusableCandidate(el: HTMLElement): boolean {
   if ((el as HTMLButtonElement | HTMLInputElement).disabled) return false;
-  if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') return false;
+  if (
+    el.hasAttribute('disabled') ||
+    el.hasAttribute('hidden') ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    el.getAttribute('aria-hidden') === 'true'
+  ) {
+    return false;
+  }
   if (el.tagName === 'INPUT') {
     const type = (el as HTMLInputElement).type;
     if (type === 'hidden' || type === 'file') return false;
   }
-  if (el.classList.contains('hidden')) return false;
+  if (el.classList.contains('hidden') || el.classList.contains('invisible')) return false;
+  if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
+  if (typeof el.closest === 'function' && el.closest('[aria-hidden="true"], [hidden], .hidden')) {
+    return false;
+  }
   return true;
 }
 
@@ -49,12 +72,16 @@ export class RemoteController {
   private listeners: ((event: RemoteEvent) => void)[] = [];
   private currentFocused: HTMLElement | null = null;
   private lastVisualFocused: HTMLElement | null = null;
+  private lastDirectionalAction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | null = null;
+  private lastDirectionalTime = 0;
 
   constructor() {
     this.handleKeyDown = this.handleKeyDown.bind(this);
+    this.handleKeyUp = this.handleKeyUp.bind(this);
     this.handleFocusIn = this.handleFocusIn.bind(this);
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this.handleKeyDown, true);
+      window.addEventListener('keyup', this.handleKeyUp, true);
       window.addEventListener('focusin', this.handleFocusIn, true);
     }
   }
@@ -62,9 +89,17 @@ export class RemoteController {
   destroy() {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.handleKeyDown, true);
+      window.removeEventListener('keyup', this.handleKeyUp, true);
       window.removeEventListener('focusin', this.handleFocusIn, true);
     }
     this.listeners = [];
+  }
+
+  private handleKeyUp(e: KeyboardEvent) {
+    const code = e.keyCode || e.which;
+    if (code === 37 || code === 38 || code === 39 || code === 40) {
+      this.lastDirectionalTime = 0;
+    }
   }
 
   subscribe(listener: (event: RemoteEvent) => void, prepend = false) {
@@ -160,12 +195,18 @@ export class RemoteController {
     }
   }
 
-  private focusWinner(winner: HTMLElement) {
-    // Batch all geometry reads BEFORE mutating focus/classes so Chromium performs zero layout thrashing
+  private focusWinner(winner: HTMLElement, precomputedRect?: DOMRect) {
+    // Batch ALL geometry & scroll reads BEFORE mutating focus/classes/attributes (zero read-after-write layout thrashing)
     const prev = document.activeElement as HTMLElement | null;
-    const r = winner.getBoundingClientRect();
-    const scrollParent = winner.closest<HTMLElement>('[data-tv-pane="content"], .overflow-y-auto');
+    const r = precomputedRect || winner.getBoundingClientRect();
+    const scrollParent =
+      typeof winner.closest === 'function'
+        ? winner.closest<HTMLElement>('[data-tv-pane="content"], .overflow-y-auto')
+        : null;
     const pr = scrollParent ? scrollParent.getBoundingClientRect() : null;
+    const prevScrollTop = scrollParent ? scrollParent.scrollTop : 0;
+    const vpW = typeof window !== 'undefined' ? window.innerWidth : 1920;
+    const vpH = typeof window !== 'undefined' ? window.innerHeight : 1080;
 
     if (prev && prev !== winner && (prev.tagName === 'INPUT' || prev.tagName === 'TEXTAREA')) {
       try {
@@ -192,20 +233,15 @@ export class RemoteController {
       winner.focus();
     }
 
-    // Instant deterministic scroll adjustment (avoids slow smooth-scroll animations on rapid D-pad repeats)
+    // Instant deterministic scroll adjustment using pre-read geometry (avoids layout flush & smooth-scroll jank)
     if (scrollParent && pr) {
       const margin = 16;
       if (r.top < pr.top + margin) {
-        scrollParent.scrollTop = Math.max(0, scrollParent.scrollTop - (pr.top + margin - r.top));
+        scrollParent.scrollTop = Math.max(0, prevScrollTop - (pr.top + margin - r.top));
       } else if (r.bottom > pr.bottom - margin) {
-        scrollParent.scrollTop += r.bottom - (pr.bottom - margin);
+        scrollParent.scrollTop = prevScrollTop + (r.bottom - (pr.bottom - margin));
       }
-    } else if (
-      r.top < 0 ||
-      r.bottom > window.innerHeight ||
-      r.left < 0 ||
-      r.right > window.innerWidth
-    ) {
+    } else if (r.top < 0 || r.bottom > vpH || r.left < 0 || r.right > vpW) {
       try {
         winner.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
       } catch (_) {
@@ -232,14 +268,15 @@ export class RemoteController {
       return;
     }
 
-    // If modal is open, scope focus within that modal
-    const modal = document.querySelector<HTMLElement>(
-      '[role="dialog"], .tv-modal-container, div[class*="fixed inset-0"][class*="z-50"]'
-    );
+    // If modal is open, scope focus within that modal (class-indexed selector avoids O(N) substring scan)
+    const modal = document.querySelector<HTMLElement>(MODAL_SELECTOR);
     const rootScope = modal || document.body;
+    const vpW = (typeof window !== 'undefined' && window.innerWidth) || 1920;
+    const vpH = (typeof window !== 'undefined' && window.innerHeight) || 1080;
 
     // Check if current element belongs to a dedicated pane (e.g. Settings sidebar vs Settings content)
-    const currentPane = current.closest<HTMLElement>('[data-tv-pane]');
+    const currentPane =
+      typeof current.closest === 'function' ? current.closest<HTMLElement>('[data-tv-pane]') : null;
     const paneType = currentPane?.getAttribute('data-tv-pane');
 
     // Special case 1: Pressing RIGHT from a left sidebar pane jumps into the top-left primary control of the content pane
@@ -250,28 +287,30 @@ export class RemoteController {
         if (primaryEl && isFocusableCandidate(primaryEl)) {
           const pr = primaryEl.getBoundingClientRect();
           if (pr.width > 0 && pr.height > 0) {
-            this.focusWinner(primaryEl);
+            this.focusWinner(primaryEl, pr);
             return;
           }
         }
 
         const contentNodes = contentPane.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
         let bestEntry: HTMLElement | null = null;
+        let bestEntryRect: DOMRect | undefined;
         let bestEntryScore = Infinity;
         for (let i = 0; i < contentNodes.length; i++) {
           const el = contentNodes[i];
           if (!isFocusableCandidate(el)) continue;
           const r = el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top < window.innerHeight) {
+          if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top < vpH) {
             const entryScore = r.top * 2.5 + r.left * 0.8;
             if (entryScore < bestEntryScore) {
               bestEntryScore = entryScore;
               bestEntry = el;
+              bestEntryRect = r;
             }
           }
         }
         if (bestEntry) {
-          this.focusWinner(bestEntry);
+          this.focusWinner(bestEntry, bestEntryRect);
           return;
         }
       }
@@ -292,10 +331,17 @@ export class RemoteController {
     const curCx = curRect.left + curRect.width * 0.5;
     const curCy = curRect.top + curRect.height * 0.5;
 
+    const minHoriz = Math.min(0, curRect.left) - vpW * 1.5;
+    const maxHoriz = Math.max(vpW, curRect.right) + vpW * 1.5;
+    const minVert = Math.min(0, curRect.top) - vpH * 1.5;
+    const maxVert = Math.max(vpH, curRect.bottom) + vpH * 1.5;
+
     let bestCandidate: HTMLElement | null = null;
+    let bestRect: DOMRect | undefined;
     let bestScore = Infinity;
 
     let fallbackCandidate: HTMLElement | null = null;
+    let fallbackRect: DOMRect | undefined;
     let fallbackScore = Infinity;
 
     for (let i = 0; i < nodeList.length; i++) {
@@ -305,8 +351,28 @@ export class RemoteController {
       const rect = cand.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
 
+      // Skip far-offscreen nodes cheaply before computing overlap or distance scores
+      if (rect.bottom < minVert || rect.top > maxVert || rect.right < minHoriz || rect.left > maxHoriz) {
+        continue;
+      }
+
       const candCx = rect.left + rect.width * 0.5;
       const candCy = rect.top + rect.height * 0.5;
+
+      // Fast half-plane & branch-and-bound pruning
+      if (direction === 'UP') {
+        if (rect.bottom > curRect.top + 12 && candCy >= curCy - 5) continue;
+        if (bestCandidate && Math.max(0, curRect.top - rect.bottom) * 3.5 >= bestScore) continue;
+      } else if (direction === 'DOWN') {
+        if (rect.top < curRect.bottom - 12 && candCy <= curCy + 5) continue;
+        if (bestCandidate && Math.max(0, rect.top - curRect.bottom) * 3.5 >= bestScore) continue;
+      } else if (direction === 'LEFT') {
+        if (rect.right > curRect.left + 12 && candCx >= curCx - 5) continue;
+        if (bestCandidate && Math.max(0, curRect.left - rect.right) >= bestScore) continue;
+      } else {
+        if (rect.left < curRect.right - 12 && candCx <= curCx + 5) continue;
+        if (bestCandidate && Math.max(0, rect.left - curRect.right) >= bestScore) continue;
+      }
 
       let dPrimary = 0;
       let dSecondary = 0;
@@ -367,6 +433,7 @@ export class RemoteController {
         if (score < bestScore) {
           bestScore = score;
           bestCandidate = cand;
+          bestRect = rect;
         }
       } else if (!bestCandidate && paneType !== 'content' && paneType !== 'sidebar') {
         const dx = candCx - curCx;
@@ -382,15 +449,17 @@ export class RemoteController {
           if (distSq < fallbackScore) {
             fallbackScore = distSq;
             fallbackCandidate = cand;
+            fallbackRect = rect;
           }
         }
       }
     }
 
     const winner = bestCandidate || fallbackCandidate;
+    const winnerRect = bestCandidate ? bestRect : fallbackRect;
 
     if (winner) {
-      this.focusWinner(winner);
+      this.focusWinner(winner, winnerRect);
       return;
     }
 
@@ -429,9 +498,7 @@ export class RemoteController {
    * Automatically sets focus on the initial active item ([data-tv-autofocus] or active tab)
    */
   focusInitialElement(): HTMLElement | null {
-    const modal = document.querySelector<HTMLElement>(
-      '[role="dialog"], .tv-modal-container, div[class*="fixed inset-0"][class*="z-50"]'
-    );
+    const modal = document.querySelector<HTMLElement>(MODAL_SELECTOR);
     const container = modal || document.body;
 
     // Fast path 1: check explicit [data-tv-autofocus="true"]
@@ -439,7 +506,7 @@ export class RemoteController {
     if (autoFocusEl && isFocusableCandidate(autoFocusEl)) {
       const r = autoFocusEl.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
-        this.focusWinner(autoFocusEl);
+        this.focusWinner(autoFocusEl, r);
         return autoFocusEl;
       }
     }
@@ -449,30 +516,37 @@ export class RemoteController {
     if (activeEl && isFocusableCandidate(activeEl)) {
       const r = activeEl.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
-        this.focusWinner(activeEl);
+        this.focusWinner(activeEl, r);
         return activeEl;
       }
     }
 
     const nodeList = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
     let preferred: HTMLElement | null = null;
+    let preferredRect: DOMRect | undefined;
     let firstVisible: HTMLElement | null = null;
+    let firstVisibleRect: DOMRect | undefined;
 
     for (let i = 0; i < nodeList.length; i++) {
       const el = nodeList[i];
       if (!isFocusableCandidate(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
-      if (!firstVisible) firstVisible = el;
+      if (!firstVisible) {
+        firstVisible = el;
+        firstVisibleRect = r;
+      }
       if (el.classList.contains('bg-[var(--tv-accent)]')) {
         preferred = el;
+        preferredRect = r;
         break;
       }
     }
 
     const target = preferred || firstVisible;
+    const targetRect = preferred ? preferredRect : firstVisibleRect;
     if (target) {
-      this.focusWinner(target);
+      this.focusWinner(target, targetRect);
       return target;
     }
     return null;
@@ -600,8 +674,30 @@ export class RemoteController {
     }
 
     if (action) {
-      if (['UP', 'DOWN', 'LEFT', 'RIGHT', 'BACK', 'CH_UP', 'CH_DOWN', 'PLAY_PAUSE'].includes(action)) {
+      if (
+        isDirectionalAction(action) ||
+        action === 'BACK' ||
+        action === 'CH_UP' ||
+        action === 'CH_DOWN' ||
+        action === 'PLAY_PAUSE'
+      ) {
         e.preventDefault();
+      }
+
+      if (isDirectionalAction(action)) {
+        const now =
+          typeof performance !== 'undefined' && typeof performance.now === 'function'
+            ? performance.now()
+            : Date.now();
+        if (
+          e.repeat &&
+          this.lastDirectionalAction === action &&
+          now - this.lastDirectionalTime < DIRECTIONAL_REPEAT_MIN_MS
+        ) {
+          return;
+        }
+        this.lastDirectionalAction = action;
+        this.lastDirectionalTime = now;
       }
 
       let defaultPrevented = false;

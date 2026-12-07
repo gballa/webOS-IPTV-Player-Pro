@@ -1,6 +1,7 @@
 import { Channel, VodItem } from '../types/iptv';
 import { DnsService } from './DnsService';
 import { inferChannelGroup, normalizeGroupName } from './PlaylistParser';
+import { isIntrinsicAdultText } from './ParentalService';
 
 export interface XtreamConfig {
   host: string; // e.g. "http://example.com:8080"
@@ -69,6 +70,17 @@ export class XtreamService {
       throw new Error('Authentication failed or account inactive.');
     }
     return data;
+  }
+
+  async fetchXmltv(signal?: AbortSignal): Promise<string> {
+    const url = `${this.cleanHost}/xmltv.php?username=${encodeURIComponent(this.config.user)}&password=${encodeURIComponent(this.config.pass)}`;
+    const response = await DnsService.fetchWithDns(url, { signal });
+    if (!response.ok) {
+      throw new Error(`Xtream XMLTV endpoint returned status ${response.status}`);
+    }
+    const xml = await response.text();
+    if (!xml.trim()) throw new Error('Xtream XMLTV feed was empty.');
+    return xml;
   }
 
   async getLiveCategories(): Promise<XtreamCategory[]> {
@@ -197,7 +209,10 @@ export class XtreamService {
     return { group: fallbackGroup };
   }
 
-  async getLiveStreams(categoryId?: string): Promise<Channel[]> {
+  async getLiveStreamsWithCategories(categoryId?: string): Promise<{
+    channels: Channel[];
+    categoryOrder: string[];
+  }> {
     const url = categoryId
       ? `${this.getBaseUrl()}&action=get_live_streams&category_id=${categoryId}`
       : `${this.getBaseUrl()}&action=get_live_streams`;
@@ -213,8 +228,9 @@ export class XtreamService {
 
     const rawData = await res.json();
     const data: any[] = Array.isArray(rawData) ? rawData : [];
-    const { map: categoryMap, rank: categoryRank } = XtreamService.buildCategoryLookup(categories);
+    const { map: categoryMap, orderedNames } = XtreamService.buildCategoryLookup(categories);
 
+    // Preserve exact channel sequence returned by the Xtream server (no re-sorting by num)
     const channels: Channel[] = data.map((item, index) => {
       const streamId = item.stream_id ?? index + 1;
       const streamUrl = `${this.cleanHost}/live/${this.config.user}/${this.config.pass}/${streamId}.m3u8`;
@@ -224,6 +240,12 @@ export class XtreamService {
       const group = XtreamService.resolveLiveCategoryName(item, categoryMap, name, 'General');
       const lower = (name + ' ' + group).toLowerCase();
 
+      const isAdult =
+        Number(item.is_adult) === 1 ||
+        item.is_adult === '1' ||
+        isIntrinsicAdultText(group) ||
+        isIntrinsicAdultText(name);
+
       return {
         id: `xtream-live-${streamId}`,
         num: isNaN(num) ? index + 1 : num,
@@ -231,6 +253,7 @@ export class XtreamService {
         group,
         logo: item.stream_icon || undefined,
         streamUrl,
+        ...(isAdult ? { isAdult: true } : {}),
         epgId: item.epg_channel_id || undefined,
         catchupDays: item.tv_archive ? Number(item.tv_archive_duration || 3) : undefined,
         resolution:
@@ -250,11 +273,12 @@ export class XtreamService {
       };
     });
 
-    if (categoryRank.size > 0) {
-      channels.sort((a, b) => a.num - b.num);
-    }
+    return { channels, categoryOrder: orderedNames };
+  }
 
-    return channels;
+  async getLiveStreams(categoryId?: string): Promise<Channel[]> {
+    const res = await this.getLiveStreamsWithCategories(categoryId);
+    return res.channels;
   }
 
   async getVodStreamsWithCategories(): Promise<{
@@ -286,12 +310,19 @@ export class XtreamService {
         const rawRating = item.rating !== undefined && item.rating !== null ? parseFloat(String(item.rating)) : NaN;
         const cleanGenre = cleanProviderGroupTitle(item.genre) || group;
 
+        const isAdult =
+          Number(item.is_adult) === 1 ||
+          item.is_adult === '1' ||
+          isIntrinsicAdultText(group) ||
+          isIntrinsicAdultText(title);
+
         return {
           id: `xtream-vod-${streamId}`,
           xtreamVodId: streamId,
           containerExtension: ext,
           title,
           type: 'movie' as const,
+          ...(isAdult ? { isAdult: true } : {}),
           poster: item.stream_icon || undefined,
           backdrop: item.stream_icon || undefined,
           rating: !isNaN(rawRating) && rawRating > 0 ? rawRating : undefined,
@@ -349,11 +380,18 @@ export class XtreamService {
         const rawRating = item.rating !== undefined && item.rating !== null ? parseFloat(String(item.rating)) : NaN;
         const cleanGenre = cleanProviderGroupTitle(item.genre) || group;
 
+        const isAdult =
+          Number(item.is_adult) === 1 ||
+          item.is_adult === '1' ||
+          isIntrinsicAdultText(group) ||
+          isIntrinsicAdultText(title);
+
         return {
           id: `xtream-series-${seriesId}`,
           xtreamSeriesId: seriesId,
           title,
           type: 'series' as const,
+          ...(isAdult ? { isAdult: true } : {}),
           poster: cover,
           backdrop: backdropCandidate || cover,
           rating: !isNaN(rawRating) && rawRating > 0 ? rawRating : undefined,
@@ -519,11 +557,12 @@ export class XtreamService {
     movies: VodItem[];
     series: VodItem[];
     groups: string[];
+    liveCategoryOrder: string[];
     vodCategoryOrder: string[];
     seriesCategoryOrder: string[];
   }> {
     onStatus?.('Fetching Xtream live categories & channels...');
-    const channels = await this.getLiveStreams();
+    const liveRes = await this.getLiveStreamsWithCategories();
 
     onStatus?.('Fetching Xtream VOD movies & TV series categories...');
     const [vodRes, seriesRes] = await Promise.all([
@@ -531,16 +570,17 @@ export class XtreamService {
       this.getSeriesStreamsWithCategories(),
     ]);
 
-    const groupsSet = new Set<string>();
-    for (const ch of channels) {
+    const groupsSet = new Set<string>(liveRes.categoryOrder);
+    for (const ch of liveRes.channels) {
       if (ch.group) groupsSet.add(ch.group);
     }
 
     return {
-      channels,
+      channels: liveRes.channels,
       movies: vodRes.movies,
       series: seriesRes.series,
       groups: Array.from(groupsSet),
+      liveCategoryOrder: liveRes.categoryOrder,
       vodCategoryOrder: vodRes.categoryOrder,
       seriesCategoryOrder: seriesRes.categoryOrder,
     };

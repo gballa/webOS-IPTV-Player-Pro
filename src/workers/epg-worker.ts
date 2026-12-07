@@ -3,21 +3,28 @@
 const EPG_WORKER_SOURCE = `
 function parseXmltvDate(dateStr) {
   try {
-    var clean = dateStr.trim();
-    var year = parseInt(clean.substring(0, 4), 10);
-    var month = parseInt(clean.substring(4, 6), 10) - 1;
-    var day = parseInt(clean.substring(6, 8), 10);
-    var hour = parseInt(clean.substring(8, 10), 10);
-    var min = parseInt(clean.substring(10, 12), 10);
-    var sec = parseInt(clean.substring(12, 14), 10);
-    return Date.UTC(year, month, day, hour, min, sec);
+    var clean = String(dateStr || '').trim();
+    var match = clean.match(/^(\\d{4})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(?:\\s*([+-])(\\d{2})(\\d{2}))?/);
+    if (!match) return NaN;
+    var utc = Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6]);
+    if (match[7]) {
+      var offset = (+match[8] * 60 + +match[9]) * 60000;
+      utc += match[7] === '+' ? -offset : offset;
+    }
+    return utc;
   } catch (e) {
-    return Date.now();
+    return NaN;
   }
 }
 
 function decodeEntities(str) {
   return str
+    .replace(/&#(x[0-9a-f]+|\\d+);/gi, function (match, code) {
+      var value = code.charAt(0).toLowerCase() === 'x'
+        ? parseInt(code.substring(1), 16)
+        : parseInt(code, 10);
+      try { return String.fromCodePoint(value); } catch (e) { return match; }
+    })
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -98,13 +105,23 @@ self.onmessage = function (e) {
 
   var parsedPrograms = [];
   try {
-    var progRegex = /<programme\\s+start="([^"]+)"\\s+stop="([^"]+)"\\s+channel="([^"]+)"[^>]*>([\\s\\S]*?)<\\/programme>/gi;
+    var progRegex = /<programme\\b([^>]*)>([\\s\\S]*?)<\\/programme>/gi;
+    var getAttribute = function (tag, name) {
+      var attrMatch = tag.match(new RegExp(name + '=(?:"([^"]*)"|\\x27([^\\x27]*)\\x27)', 'i'));
+      return attrMatch ? (attrMatch[1] || attrMatch[2] || '') : '';
+    };
+    var getText = function (inner, tagName) {
+      var textMatch = inner.match(new RegExp('<' + tagName + '\\b[^>]*>([\\s\\S]*?)<\\/' + tagName + '>', 'i'));
+      return textMatch ? decodeEntities(textMatch[1].replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1').trim()) : '';
+    };
     var match;
     while ((match = progRegex.exec(xmlContent)) !== null) {
-      var startMs = parseXmltvDate(match[1]);
-      var stopMs = parseXmltvDate(match[2]);
-      var channelId = match[3];
-      var inner = match[4];
+      var attributes = match[1];
+      var startMs = parseXmltvDate(getAttribute(attributes, 'start'));
+      var stopMs = parseXmltvDate(getAttribute(attributes, 'stop'));
+      var channelId = decodeEntities(getAttribute(attributes, 'channel'));
+      var inner = match[2];
+      if (!channelId || !isFinite(startMs) || !isFinite(stopMs) || stopMs <= startMs) continue;
 
       if (windowStartMs && windowEndMs) {
         if (stopMs < windowStartMs || startMs > windowEndMs) {
@@ -112,16 +129,16 @@ self.onmessage = function (e) {
         }
       }
 
-      var titleMatch = inner.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
-      var descMatch = inner.match(/<desc[^>]*>([\\s\\S]*?)<\\/desc>/i);
-      var catMatch = inner.match(/<category[^>]*>([\\s\\S]*?)<\\/category>/i);
+      var title = getText(inner, 'title');
+      var description = getText(inner, 'desc');
+      var category = getText(inner, 'category');
 
       parsedPrograms.push({
         id: 'epg-' + channelId + '-' + startMs,
         channelId: channelId,
-        title: titleMatch ? decodeEntities(titleMatch[1].trim()) : 'Scheduled Broadcast',
-        description: descMatch ? decodeEntities(descMatch[1].trim()) : '',
-        category: catMatch ? decodeEntities(catMatch[1].trim()) : 'General',
+        title: title || 'Scheduled Broadcast',
+        description: description,
+        category: category || 'General',
         start: startMs,
         end: stopMs
       });
@@ -135,6 +152,50 @@ self.onmessage = function (e) {
   }
 };
 `;
+
+function parseXmltvDateOnMainThread(value: string): number {
+  const match = String(value || '').trim().match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\s*([+-])(\d{2})(\d{2}))?/);
+  if (!match) return NaN;
+  let timestamp = Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6]);
+  if (match[7]) {
+    const offset = (+match[8] * 60 + +match[9]) * 60000;
+    timestamp += match[7] === '+' ? -offset : offset;
+  }
+  return timestamp;
+}
+
+function parseXmltvOnMainThread(
+  xmlContent: string,
+  windowStartMs: number,
+  windowEndMs: number,
+  maxPrograms: number
+): any[] {
+  if (typeof DOMParser === 'undefined') return [];
+  const document = new DOMParser().parseFromString(xmlContent, 'application/xml');
+  if (document.getElementsByTagName('parsererror').length > 0) {
+    throw new Error('The XMLTV feed could not be parsed.');
+  }
+  const parsed: any[] = [];
+  const nodes = document.getElementsByTagName('programme');
+  for (let i = 0; i < nodes.length && parsed.length < maxPrograms; i++) {
+    const node = nodes[i];
+    const channelId = node.getAttribute('channel') || '';
+    const start = parseXmltvDateOnMainThread(node.getAttribute('start') || '');
+    const end = parseXmltvDateOnMainThread(node.getAttribute('stop') || '');
+    if (!channelId || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    if (start > windowEndMs || end < windowStartMs) continue;
+    parsed.push({
+      id: `epg-${channelId}-${start}`,
+      channelId,
+      title: node.getElementsByTagName('title')[0]?.textContent?.trim() || 'Scheduled Broadcast',
+      description: node.getElementsByTagName('desc')[0]?.textContent?.trim() || '',
+      category: node.getElementsByTagName('category')[0]?.textContent?.trim() || 'General',
+      start,
+      end,
+    });
+  }
+  return parsed;
+}
 
 // Support direct worker script execution if loaded directly as a Worker file
 if (typeof self !== 'undefined' && typeof window === 'undefined') {
@@ -175,6 +236,34 @@ export class EpgWorkerClient {
       }
     }
     return this.worker;
+  }
+
+  static async parseXmltv(
+    xmlContent: string,
+    windowStartMs = Date.now() - 2 * 3600000,
+    windowEndMs = Date.now() + 48 * 3600000,
+    maxPrograms = 25000
+  ): Promise<any[]> {
+    const worker = this.getWorker();
+    if (!worker) {
+      return parseXmltvOnMainThread(xmlContent, windowStartMs, windowEndMs, maxPrograms);
+    }
+
+    const requestId = this.reqCounter++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(requestId, {
+        resolve: (data) => resolve(data.programs || []),
+        reject,
+      });
+      worker.postMessage({
+        action: 'PARSE_XMLTV',
+        requestId,
+        xmlContent,
+        windowStartMs,
+        windowEndMs,
+        maxPrograms,
+      });
+    });
   }
 
   static async generateSyntheticEpg(channels: any[], maxChannels = 250): Promise<any[]> {

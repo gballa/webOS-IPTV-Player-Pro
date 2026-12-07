@@ -315,3 +315,20 @@ export const TvInfoIcon: TvIconComponent = ({ className = 'w-6 h-6', ...rest }) 
     <rect x="10.8" y="10.8" width="2.4" height="6.2" rx="1.2" fill="currentColor" />
   </svg>
 );
+
+/** Radio Interface — Bold-duotone squircle FM tuner with angled antenna & even-odd speaker/dial cutouts */
+export const TvRadioIcon: TvIconComponent = ({ className = 'w-6 h-6', ...rest }) => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className} {...rest}>
+    <path
+      d="M5.9 7.6 15.8 3.2a1.1 1.1 0 1 1 .9 2.01L8.9 8.7H5.9V7.6Z"
+      fill="currentColor"
+      fillOpacity={0.42}
+    />
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M6.4 7.5h11.2A4.4 4.4 0 0 1 22 11.9v4.7a4.4 4.4 0 0 1-4.4 4.4H6.4A4.4 4.4 0 0 1 2 16.6v-4.7a4.4 4.4 0 0 1 4.4-4.4Zm2.35 3.6a3.15 3.15 0 1 0 0 6.3 3.15 3.15 0 0 0 0-6.3Zm5.15.65a.9.9 0 0 0 0 1.8h4.2a.9.9 0 1 0 0-1.8h-4.2Zm0 3.2a.9.9 0 0 0 0 1.8h2.2a.9.9 0 1 0 0-1.8h-2.2Zm3.95.9a1.05 1.05 0 1 0 2.1 0 1.05 1.05 0 0 0-2.1 0Z"
+      fill="currentColor"
+    />
+  </svg>
+);

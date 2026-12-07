@@ -1,17 +1,34 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { PlaybackEngine } from '../../services/PlaybackEngine';
 import { JsonPortalService } from '../../services/JsonPortalService';
+import { ParentalService } from '../../services/ParentalService';
 import { Channel, Program, StreamMetrics, MediaTrack, AppSettings, PlaylistSource } from '../../types/iptv';
 import { OSD } from './OSD';
 import { StreamInfoModal } from './StreamInfoModal';
 import { AudioSubtitleSelector } from './AudioSubtitleSelector';
 import { ChannelQuickPicker } from './ChannelQuickPicker';
+import { RadioStageView, isRadioStreamChannel } from './RadioStageView';
 import { NumberOverlay } from './NumberOverlay';
 import { SleepTimerOverlay } from './SleepTimerOverlay';
 import { PinEntryModal } from '../Common/PinEntryModal';
+import { ChannelLogo } from '../Common/ChannelLogo';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { AlertCircle, Radio, RefreshCw } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+
+const EMPTY_UNLOCKED_GROUPS: ReadonlySet<string> = new Set();
+
+function isGenuineZapProgram(prog?: Program | null): prog is Program {
+  if (!prog || typeof prog.title !== 'string') return false;
+  const trimmed = prog.title.trim();
+  if (!trimmed) return false;
+  if (prog.id && (prog.id.startsWith('prog-gen-') || prog.id.startsWith('synth-'))) {
+    return false;
+  }
+  if (/—\s*(Live Broadcast|Block #\d+)$/i.test(trimmed)) return false;
+  if (trimmed.toLowerCase() === 'scheduled broadcast') return false;
+  return true;
+}
 
 interface VideoPlayerProps {
   channel: Channel;
@@ -22,6 +39,8 @@ interface VideoPlayerProps {
   settings: AppSettings;
   favoriteIds: string[];
   onChannelChange: (newChannel: Channel) => void;
+  unlockedGroups?: ReadonlySet<string>;
+  onUnlockGroup?: (groupName: string) => void;
   onRefreshSource?: (sourceId: string, targetChannelId?: string) => Promise<Channel | null>;
   onToggleFavorite: (channelId: string) => void;
   onOpenEpg?: () => void;
@@ -41,6 +60,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   settings,
   favoriteIds,
   onChannelChange,
+  unlockedGroups: unlockedGroupsProp,
+  onUnlockGroup,
   onRefreshSource,
   onToggleFavorite,
   onOpenEpg,
@@ -72,6 +93,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // UI Overlays
   const [isOsdVisible, setIsOsdVisible] = useState(true);
+  const [isZapBannerVisible, setIsZapBannerVisible] = useState(false);
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
   const [isAudioModalOpen, setIsAudioModalOpen] = useState(false);
   const [isQuickPickerOpen, setIsQuickPickerOpen] = useState(false);
@@ -80,23 +102,75 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Timers & Throttling
   const numberTimeoutRef = useRef<any>(null);
   const osdTimerRef = useRef<any>(null);
+  const zapBannerTimerRef = useRef<any>(null);
+  const suppressNextOsdOnZapRef = useRef<boolean>(false);
   const recoveryTimerRef = useRef<any>(null);
   const lastTimeUpdateRef = useRef<number>(0);
+  const lastRoundedSecRef = useRef<number>(-1);
+  const lastRoundedDurRef = useRef<number>(-1);
+  const zapSeqRef = useRef<number>(0);
   const isFirstStreamRef = useRef<boolean>(true);
   const initialUrlRef = useRef<string>(channel.streamUrl);
 
-  // Direct Number Dialing
+  // O(1) channel index & favorite lookups for 10,000+ channel catalogs
+  const channelIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < channels.length; i++) {
+      map.set(channels[i].id, i);
+    }
+    return map;
+  }, [channels]);
+
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
+  // Direct Number Dialing. Session unlocks live in the app and are passed in.
   const [numberBuffer, setNumberBuffer] = useState('');
+  const unlockedGroups = unlockedGroupsProp ?? EMPTY_UNLOCKED_GROUPS;
+  const [pendingUnlockGroup, setPendingUnlockGroup] = useState<string | null>(null);
+
+  const unlockGroup = useCallback(
+    (groupName: string) => {
+      const name = groupName.trim();
+      if (!name) return;
+      onUnlockGroup?.(name);
+    },
+    [onUnlockGroup]
+  );
+
+  const isCurrentChannelLocked = useMemo(
+    () => ParentalService.isChannelLocked(channel, settings, unlockedGroups),
+    [channel, settings, unlockedGroups]
+  );
+  const mountedLockedRef = useRef(isCurrentChannelLocked);
+
+  const hideZapBanner = useCallback(() => {
+    clearTimeout(zapBannerTimerRef.current);
+    setIsZapBannerVisible(false);
+  }, []);
+
+  const triggerZapBanner = useCallback(() => {
+    clearTimeout(osdTimerRef.current);
+    setIsOsdVisible(false);
+    setIsZapBannerVisible(true);
+    clearTimeout(zapBannerTimerRef.current);
+    zapBannerTimerRef.current = setTimeout(() => {
+      setIsZapBannerVisible(false);
+    }, 2800);
+  }, []);
 
   // Reset & show OSD with 4.5-second auto-hide & instant playhead sync
   const triggerOsd = useCallback(() => {
+    hideZapBanner();
     setIsOsdVisible(true);
     if (videoRef.current) {
       const cur = videoRef.current.currentTime;
       const dur = videoRef.current.duration;
+      const cleanDur = isNaN(dur) || !isFinite(dur) ? 0 : dur;
+      lastRoundedSecRef.current = Math.floor(cur);
+      lastRoundedDurRef.current = Math.floor(cleanDur);
       setCurrentTime(cur);
-      setDuration(isNaN(dur) ? 0 : dur);
-      if (!isFinite(dur) || dur === 0) {
+      setDuration(cleanDur);
+      if (cleanDur === 0) {
         setIsLive(true);
       }
     }
@@ -104,24 +178,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     osdTimerRef.current = setTimeout(() => {
       setIsOsdVisible(false);
     }, 4500);
-  }, []);
+  }, [hideZapBanner]);
 
-  // Channel Step Handlers
+  // Channel Step Handlers (O(1) lookup via channelIndexById, skipping locked 18+ channels & using lightweight zap banner)
   const handleNextChannel = useCallback(() => {
     if (channels.length === 0) return;
-    const currentIdx = channels.findIndex((c) => c.id === channel.id);
-    const nextIdx = (currentIdx + 1) % channels.length;
-    onChannelChange(channels[nextIdx]);
-    triggerOsd();
-  }, [channels, channel.id, onChannelChange, triggerOsd]);
+    const currentIdx = channelIndexById.get(channel.id) ?? 0;
+    for (let step = 1; step <= channels.length; step++) {
+      const candidate = channels[(currentIdx + step) % channels.length];
+      if (!ParentalService.isChannelLocked(candidate, settings, unlockedGroups)) {
+        suppressNextOsdOnZapRef.current = true;
+        onChannelChange(candidate);
+        triggerZapBanner();
+        return;
+      }
+    }
+  }, [channels, channelIndexById, channel.id, settings, unlockedGroups, onChannelChange, triggerZapBanner]);
 
   const handlePrevChannel = useCallback(() => {
     if (channels.length === 0) return;
-    const currentIdx = channels.findIndex((c) => c.id === channel.id);
-    const prevIdx = (currentIdx - 1 + channels.length) % channels.length;
-    onChannelChange(channels[prevIdx]);
-    triggerOsd();
-  }, [channels, channel.id, onChannelChange, triggerOsd]);
+    const currentIdx = channelIndexById.get(channel.id) ?? 0;
+    for (let step = 1; step <= channels.length; step++) {
+      const candidate = channels[(currentIdx - step + channels.length) % channels.length];
+      if (!ParentalService.isChannelLocked(candidate, settings, unlockedGroups)) {
+        suppressNextOsdOnZapRef.current = true;
+        onChannelChange(candidate);
+        triggerZapBanner();
+        return;
+      }
+    }
+  }, [channels, channelIndexById, channel.id, settings, unlockedGroups, onChannelChange, triggerZapBanner]);
 
   const handleNextChannelRef = useRef<() => void>(handleNextChannel);
   handleNextChannelRef.current = handleNextChannel;
@@ -131,14 +217,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     [channel, playlists]
   );
 
-  const isAudioChannel = useMemo(
-    () =>
-      Boolean(
-        channel.isAudioOnly ||
-          JsonPortalService.isLikelyAudioStreamUrl(channel.streamUrl, channel.group, channel.name)
-      ),
-    [channel.isAudioOnly, channel.streamUrl, channel.group, channel.name]
-  );
+  const isAudioChannel = useMemo(() => isRadioStreamChannel(channel), [channel]);
 
   // Keep latest streamUrl, effectiveHeaders & refresh refs for engine-config re-init without extra recreations
   initialUrlRef.current = channel.streamUrl;
@@ -146,6 +225,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   initialHeadersRef.current = effectiveHeaders;
   const initialAudioOnlyRef = useRef(isAudioChannel);
   initialAudioOnlyRef.current = isAudioChannel;
+  const initialLockedRef = useRef(isCurrentChannelLocked);
+  initialLockedRef.current = isCurrentChannelLocked;
   const refreshedTokenForChannelRef = useRef<string | null>(null);
   const latestChannelAndRefreshRef = useRef({ channel, onRefreshSource });
   latestChannelAndRefreshRef.current = { channel, onRefreshSource };
@@ -172,6 +253,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           recoveryTimerRef.current = setTimeout(() => setRecoveryNotice(null), 4000);
         },
         onSignedTokenExpired: async () => {
+          const seqAtRefresh = zapSeqRef.current;
           const { channel: curCh, onRefreshSource: refreshFn } = latestChannelAndRefreshRef.current;
           if (!refreshFn || !curCh.sourceId || refreshedTokenForChannelRef.current === curCh.id) {
             return false;
@@ -182,6 +264,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           recoveryTimerRef.current = setTimeout(() => setRecoveryNotice(null), 4000);
 
           const refreshedCh = await refreshFn(curCh.sourceId, curCh.id);
+          if (seqAtRefresh !== zapSeqRef.current) {
+            return false;
+          }
           if (refreshedCh && refreshedCh.streamUrl && refreshedCh.streamUrl !== curCh.streamUrl) {
             return true;
           }
@@ -203,12 +288,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     engine.attachVideo(videoRef.current);
     engineRef.current = engine;
 
-    // Load stream
-    setStatus('loading');
-    setErrorMessage(null);
-    engine.loadStream(initialUrlRef.current, undefined, initialHeadersRef.current, {
-      isAudioOnly: initialAudioOnlyRef.current,
-    });
+    // Hard Stream Gate: never load a locked 18+ stream until PIN is verified
+    if (!initialLockedRef.current) {
+      setStatus('loading');
+      setErrorMessage(null);
+      engine.loadStream(initialUrlRef.current, undefined, initialHeadersRef.current, {
+        isAudioOnly: initialAudioOnlyRef.current,
+      });
+    } else {
+      engine.stop();
+    }
 
     return () => {
       engine.destroy();
@@ -223,24 +312,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [settings.proxyTransport]);
 
-  // Fast Channel Zapping: Reuse existing PlaybackEngine instance without recreation
+  // Fast Channel Zapping & Hard Parental Gate: Reuse existing PlaybackEngine instance without recreation
   useEffect(() => {
+    zapSeqRef.current += 1;
+    if (isCurrentChannelLocked) {
+      engineRef.current?.stop();
+      setStatus('paused');
+      return;
+    }
     if (isFirstStreamRef.current) {
       isFirstStreamRef.current = false;
-      return;
+      // The mount effect skipped the first load while the channel was locked.
+      // After the PIN, start that stream instead of treating it as already playing.
+      if (!mountedLockedRef.current) return;
     }
     if (engineRef.current) {
       setStatus('loading');
       setErrorMessage(null);
-      engineRef.current.loadStream(channel.streamUrl, undefined, effectiveHeaders, {
+      void engineRef.current.loadStream(channel.streamUrl, undefined, effectiveHeaders, {
         isAudioOnly: isAudioChannel,
       });
     }
-  }, [channel.streamUrl, effectiveHeaders, isAudioChannel]);
+  }, [channel.streamUrl, effectiveHeaders, isAudioChannel, isCurrentChannelLocked]);
 
-  // Instant Channel Zapping Feedback: Trigger OSD header whenever channel ID changes
+  // Reset token refresh state and show OSD on direct channel open (skip when CH_UP/CH_DOWN zap banner is active)
   useEffect(() => {
     refreshedTokenForChannelRef.current = null;
+    if (suppressNextOsdOnZapRef.current) {
+      suppressNextOsdOnZapRef.current = false;
+      return;
+    }
     triggerOsd();
   }, [channel.id, triggerOsd]);
 
@@ -258,46 +359,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     return () => {
       clearTimeout(osdTimerRef.current);
+      clearTimeout(zapBannerTimerRef.current);
       clearTimeout(numberTimeoutRef.current);
       clearTimeout(recoveryTimerRef.current);
     };
   }, []);
 
-  // Throttled timeupdate: Throttle to at most once per 2000ms when OSD is hidden to save CPU
+  // 1Hz timeupdate gate: skip invisible React state updates when OSD is hidden; update only on 1s boundaries when visible
   const handleTimeUpdate = useCallback(() => {
-    if (!videoRef.current) return;
+    if (!isOsdVisible || !videoRef.current) return;
     const now = performance.now();
-
-    if (!isOsdVisible) {
-      if (now - lastTimeUpdateRef.current < 2000) {
-        return;
-      }
+    if (now - lastTimeUpdateRef.current < 950) {
+      return;
     }
 
     lastTimeUpdateRef.current = now;
     const cur = videoRef.current.currentTime;
     const dur = videoRef.current.duration;
-    setCurrentTime(cur);
-    setDuration(isNaN(dur) ? 0 : dur);
-    if (!isFinite(dur) || dur === 0) {
+    const cleanDur = isNaN(dur) || !isFinite(dur) ? 0 : dur;
+    const roundedSec = Math.floor(cur);
+    const roundedDur = Math.floor(cleanDur);
+
+    if (roundedSec !== lastRoundedSecRef.current) {
+      lastRoundedSecRef.current = roundedSec;
+      setCurrentTime(cur);
+    }
+    if (roundedDur !== lastRoundedDurRef.current) {
+      lastRoundedDurRef.current = roundedDur;
+      setDuration(cleanDur);
+    }
+    if (cleanDur === 0 && !isLive) {
       setIsLive(true);
     }
-  }, [isOsdVisible]);
+  }, [isOsdVisible, isLive]);
 
-  // Parental Control State for Number Dialing
+  // Parental Control State for Number Dialing & Locked Streams
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pendingChannel, setPendingChannel] = useState<Channel | null>(null);
 
-  const isCategoryLocked = useCallback(
-    (groupName: string) => {
-      if (!settings.parentalControlActive) return false;
-      const lockedList = settings.lockedCategories || [];
-      return lockedList.some((k) => groupName.toLowerCase().includes(k.toLowerCase()));
-    },
-    [settings.parentalControlActive, settings.lockedCategories]
-  );
+  // Dismiss Mini Zapping Banner whenever any modal/drawer opens
+  useEffect(() => {
+    if (isQuickPickerOpen || isInfoModalOpen || isPinModalOpen || isCurrentChannelLocked) {
+      hideZapBanner();
+    }
+  }, [isQuickPickerOpen, isInfoModalOpen, isPinModalOpen, isCurrentChannelLocked, hideZapBanner]);
 
-  // Channel direct jump logic
+  // Channel direct jump logic (with hard 18+ ParentalService gate)
   const handleNumberInput = useCallback(
     (digit: number) => {
       setNumberBuffer((prev) => {
@@ -307,7 +414,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const targetNum = parseInt(updated, 10);
           const match = channels.find((c) => c.num === targetNum);
           if (match) {
-            if (isCategoryLocked(match.group)) {
+            if (ParentalService.isChannelLocked(match, settings, unlockedGroups)) {
               setPendingChannel(match);
               setIsPinModalOpen(true);
             } else {
@@ -319,7 +426,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return updated;
       });
     },
-    [channels, onChannelChange, isCategoryLocked]
+    [channels, onChannelChange, settings, unlockedGroups]
   );
 
   const togglePlay = useCallback(() => {
@@ -349,6 +456,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setIsOsdVisible(false);
     const activeEl = document.activeElement as HTMLElement | null;
     if (activeEl && activeEl.closest('.player-hud')) {
+      globalRemote.clearVisualFocus();
       activeEl.blur();
     }
   }, []);
@@ -361,13 +469,42 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [isOsdVisible, hideOsd, triggerOsd]);
 
-  // Remote key handling with 2-State HUD Navigation (Passive Zap vs Interactive Control Focus)
+  // Remote key handling: Single-press BACK exit + 1-press arrow access to Channels & HUD controls
   useEffect(() => {
+    const focusHudButton = (btn: HTMLElement | null | undefined) => {
+      if (!btn) return;
+      btn.focus();
+      globalRemote.applyVisualFocus(btn);
+    };
+
+    const wakeAndFocusSelector = (selector: string) => {
+      const wasVisible = isOsdVisible;
+      triggerOsd();
+      const apply = () => {
+        const target =
+          document.querySelector<HTMLElement>(selector) ||
+          document.querySelector<HTMLElement>('.player-hud [data-player-default-focus="true"]');
+        focusHudButton(target);
+      };
+      if (wasVisible) {
+        apply();
+      } else {
+        requestAnimationFrame(apply);
+      }
+    };
+
     const unsubscribe = globalRemote.subscribe((event: RemoteEvent) => {
-      // Back key dismisses active modal or OSD immediately before exiting player
+      // Back key dismisses open sub-modals first, otherwise exits player immediately on single press
       if (event.action === 'BACK') {
         event.stopDefaultNavigation?.();
+        event.stopPropagation?.();
         event.originalEvent?.preventDefault?.();
+        event.originalEvent?.stopPropagation?.();
+        if (isPinModalOpen) {
+          setIsPinModalOpen(false);
+          setPendingChannel(null);
+          return;
+        }
         if (isInfoModalOpen) {
           setIsInfoModalOpen(false);
           return;
@@ -378,10 +515,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
         if (isQuickPickerOpen) {
           setIsQuickPickerOpen(false);
-          return;
-        }
-        if (isOsdVisible) {
-          hideOsd();
           return;
         }
         onExitPlayer?.();
@@ -458,7 +591,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           event.originalEvent?.preventDefault?.();
           const idx = bottomControls.indexOf(focusedHudControl);
           if (idx > 0) {
-            bottomControls[idx - 1].focus();
+            focusHudButton(bottomControls[idx - 1]);
           }
           triggerOsd();
           return;
@@ -468,7 +601,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           event.originalEvent?.preventDefault?.();
           const idx = bottomControls.indexOf(focusedHudControl);
           if (idx >= 0 && idx < bottomControls.length - 1) {
-            bottomControls[idx + 1].focus();
+            focusHudButton(bottomControls[idx + 1]);
           }
           triggerOsd();
           return;
@@ -477,10 +610,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           event.stopDefaultNavigation?.();
           event.originalEvent?.preventDefault?.();
           if (zone === 'bottom' && topControl) {
-            topControl.focus();
-            triggerOsd();
-            return;
+            focusHudButton(topControl);
           }
+          triggerOsd();
+          return;
         }
         if (event.action === 'DOWN') {
           event.stopDefaultNavigation?.();
@@ -489,7 +622,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             const defBtn =
               document.querySelector<HTMLElement>('.player-hud [data-player-default-focus="true"]') ||
               bottomControls[0];
-            defBtn?.focus();
+            focusHudButton(defBtn);
             triggerOsd();
             return;
           }
@@ -503,13 +636,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
       }
 
-      // Default Immersive Viewing & Passive Peek D-Pad Behavior
+      // Passive OSD / Immersive Viewing D-Pad Behavior
       switch (event.action) {
-        case 'UP':
+        case 'UP': {
           event.stopDefaultNavigation?.();
           event.originalEvent?.preventDefault?.();
+          if (isOsdVisible) {
+            const topControl = document.querySelector<HTMLElement>(
+              '.player-hud [data-player-control="true"][data-player-zone="top"]'
+            );
+            if (topControl) {
+              triggerOsd();
+              focusHudButton(topControl);
+              break;
+            }
+          }
           handlePrevChannel();
           break;
+        }
         case 'DOWN':
           event.stopDefaultNavigation?.();
           event.originalEvent?.preventDefault?.();
@@ -518,35 +662,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         case 'LEFT':
           event.stopDefaultNavigation?.();
           event.originalEvent?.preventDefault?.();
-          if (videoRef.current && isFinite(videoRef.current.duration) && videoRef.current.duration > 15) {
-            videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
-            setIsLive(false);
-          }
-          triggerOsd();
+          wakeAndFocusSelector('.player-hud [data-player-default-focus="true"]');
           break;
         case 'RIGHT':
           event.stopDefaultNavigation?.();
           event.originalEvent?.preventDefault?.();
-          if (videoRef.current && isFinite(videoRef.current.duration) && videoRef.current.duration > 15) {
-            videoRef.current.currentTime = Math.min(
-              videoRef.current.duration,
-              videoRef.current.currentTime + 10
-            );
-          }
-          triggerOsd();
+          wakeAndFocusSelector('.player-hud [data-player-channels="true"]');
           break;
-        case 'ENTER': {
+        case 'ENTER':
           event.stopDefaultNavigation?.();
           event.originalEvent?.preventDefault?.();
-          triggerOsd();
-          requestAnimationFrame(() => {
-            const defBtn = document.querySelector<HTMLElement>(
-              '.player-hud [data-player-default-focus="true"]'
-            );
-            defBtn?.focus();
-          });
+          wakeAndFocusSelector('.player-hud [data-player-default-focus="true"]');
           break;
-        }
         case 'PLAY':
         case 'PAUSE':
         case 'PLAY_PAUSE':
@@ -568,7 +695,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     handleNextChannel,
     handlePrevChannel,
     handleNumberInput,
-    hideOsd,
     onOpenEpg,
     onOpenSettings,
     onExitPlayer,
@@ -609,37 +735,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         autoPlay
       />
 
-      {/* Audio-Only Live Radio Surface (Shown when playing a radio station so screen isn't blank black) */}
-      {(isAudioChannel || metrics?.resolution === 'Audio Only') &&
-        (status === 'playing' || status === 'paused' || status === 'buffering') && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center pointer-events-none px-6">
-            <div className="flex flex-col items-center p-8 rounded-3xl bg-[#0c111d] border border-white/10 shadow-2xl max-w-md w-full text-center">
-              {channel.logo ? (
-                <img
-                  src={channel.logo}
-                  alt={channel.name}
-                  className="w-24 h-24 rounded-2xl object-contain bg-black/40 p-2.5 border border-white/10 mb-5"
-                />
-              ) : (
-                <div
-                  className="w-20 h-20 rounded-2xl flex items-center justify-center border border-white/15 mb-5"
-                  style={{ backgroundColor: 'var(--tv-accent-subtle)' }}
-                >
-                  <Radio className="w-10 h-10" style={{ color: 'var(--tv-accent)' }} />
-                </div>
-              )}
-              <span className="px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-white/8 text-white/80 border border-white/10 mb-3">
-                {channel.group || 'Live Radio'} · {status === 'paused' ? 'Paused' : 'On Air'}
-              </span>
-              <h2 className="text-2xl font-extrabold text-white tracking-tight truncate max-w-full">
-                {channel.name}
-              </h2>
-              <p className="text-xs text-white/55 mt-1.5">
-                {metrics?.audioCodec || channel.audioCodec || 'MP3 / AAC Stereo Broadcast'}
-              </p>
-            </div>
-          </div>
-        )}
+      {/* Modern User-Selectable Radio Stage (Fullscreen Audio / Radio Channels) */}
+      {isAudioChannel && !isCurrentChannelLocked && (
+        <div className="absolute inset-0 z-10 pointer-events-none">
+          <RadioStageView
+            channel={channel}
+            styleId={settings.radioInterface || 'vinyl_studio'}
+            visualizerActive={settings.radioVisualizerActive !== false}
+            isPlaying={status === 'playing'}
+            status={status}
+            currentProgramTitle={
+              isGenuineZapProgram(currentProgram) ? currentProgram.title.trim() : null
+            }
+            variant="fullscreen"
+          />
+        </div>
+      )}
 
       {/* Quiet, Modern Top-Right Tuning / Buffering Pill (Shifts cleanly when sleep badge is active) */}
       {status === 'loading' || status === 'buffering' ? (
@@ -721,6 +832,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
+      {/* Lightweight Mini Channel Zapping Banner (CH_UP / CH_DOWN without waking full OSD) */}
+      {isZapBannerVisible &&
+        !isOsdVisible &&
+        !isQuickPickerOpen &&
+        !isPinModalOpen &&
+        !isCurrentChannelLocked && (
+          <div className="absolute bottom-8 left-8 z-30 max-w-[min(34rem,88vw)] pointer-events-none select-none">
+            <div className="rounded-2xl bg-[#0b0f19]/95 border border-white/15 px-4 py-3 shadow-2xl flex items-center space-x-3.5">
+              <ChannelLogo channelName={channel.name} logoUrl={channel.logo} size="md" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center space-x-2 min-w-0">
+                  <span className="text-amber-400 font-mono font-black text-base shrink-0">
+                    #{channel.num}
+                  </span>
+                  <span className="text-white font-extrabold text-base truncate min-w-0">
+                    {channel.name}
+                  </span>
+                  <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-xs font-black shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                    <span>{t('common.live')}</span>
+                  </span>
+                </div>
+                <div className="text-xs text-zinc-300 font-semibold truncate mt-0.5">
+                  {isGenuineZapProgram(currentProgram)
+                    ? `${currentProgram.title.trim()} · ${channel.group}`
+                    : `${channel.group}${channel.resolution ? ` · ${channel.resolution}` : ''}`}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* Watchdog Auto Recovery Toast (Zero Backdrop Blur, Calm Surface) */}
       {recoveryNotice && (
         <div
@@ -730,10 +873,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Direct Channel Number Overlay */}
+      {/* Direct Channel Number Overlay (masks locked 18+ channel names) */}
       <NumberOverlay
         inputBuffer={numberBuffer}
-        matchedChannelName={matchedDialChannel?.name}
+        matchedChannelName={
+          matchedDialChannel
+            ? ParentalService.isChannelLocked(matchedDialChannel, settings, unlockedGroups)
+              ? t('pin.protectedChannel')
+              : matchedDialChannel.name
+            : undefined
+        }
       />
 
       {/* Sleep Timer Floating Overlay HUD */}
@@ -743,15 +892,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onCancelTimer={onCancelSleepTimer ?? (() => {})}
       />
 
-      {/* Parental PIN Entry Modal for Locked Channels */}
+      {/* Parental PIN Entry Modal for Locked Channels & Quick-Picker Categories */}
       <PinEntryModal
-        isOpen={isPinModalOpen}
+        isOpen={isPinModalOpen || isCurrentChannelLocked}
         onClose={() => {
+          if (isCurrentChannelLocked) {
+            onExitPlayer?.();
+            return;
+          }
           setIsPinModalOpen(false);
           setPendingChannel(null);
+          setPendingUnlockGroup(null);
         }}
         onSuccess={() => {
+          if (isCurrentChannelLocked) {
+            const grp = (channel.group || 'General').trim() || 'General';
+            unlockGroup(grp);
+            setIsPinModalOpen(false);
+            return;
+          }
+          if (pendingUnlockGroup) {
+            unlockGroup(pendingUnlockGroup);
+            setPendingUnlockGroup(null);
+            setIsPinModalOpen(false);
+            return;
+          }
           if (pendingChannel) {
+            const grp = (pendingChannel.group || 'General').trim() || 'General';
+            unlockGroup(grp);
             onChannelChange(pendingChannel);
           }
           setIsPinModalOpen(false);
@@ -759,8 +927,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }}
         correctPin={settings.parentalPin || '0000'}
         targetName={
-          pendingChannel
-            ? `#${pendingChannel.num} - ${pendingChannel.name} (${pendingChannel.group})`
+          isCurrentChannelLocked
+            ? t('pin.protectedChannel')
+            : pendingUnlockGroup
+            ? pendingUnlockGroup
+            : pendingChannel
+            ? t('pin.protectedChannel')
             : t('pin.protectedChannel')
         }
         description={t('pin.lockedChannelDesc')}
@@ -776,7 +948,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         isLive={isLive}
         currentTime={currentTime}
         duration={duration}
-        isFavorite={favoriteIds.includes(channel.id)}
+        isFavorite={favoriteSet.has(channel.id)}
         metrics={metrics}
         onTogglePlay={togglePlay}
         onSeek={handleSeek}
@@ -821,8 +993,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         isOpen={isQuickPickerOpen}
         onClose={() => setIsQuickPickerOpen(false)}
         channels={channels}
+        playlists={playlists}
+        settings={settings}
+        unlockedGroups={unlockedGroups}
+        onRequestUnlockGroup={(grp) => {
+          setPendingUnlockGroup(grp);
+          setIsPinModalOpen(true);
+        }}
         currentChannelId={channel.id}
-        onSelectChannel={onChannelChange}
+        onSelectChannel={(selectedCh) => {
+          if (ParentalService.isChannelLocked(selectedCh, settings, unlockedGroups)) {
+            setPendingChannel(selectedCh);
+            setIsPinModalOpen(true);
+          } else {
+            onChannelChange(selectedCh);
+          }
+        }}
         favoriteIds={favoriteIds}
       />
     </div>

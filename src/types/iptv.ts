@@ -55,6 +55,7 @@ export interface Channel {
   streamHeaders?: StreamHttpHeaders;
   portalChannelId?: string;
   isAudioOnly?: boolean;
+  isAdult?: boolean;
   epgId?: string;
   isFavorite?: boolean;
   isHidden?: boolean;
@@ -99,6 +100,7 @@ export interface VodItem {
   streamUrl: string;
   sourceId?: string;
   streamHeaders?: StreamHttpHeaders;
+  isAdult?: boolean;
   xtreamVodId?: string;       // Raw Xtream stream_id for action=get_vod_info
   xtreamSeriesId?: string;    // Raw Xtream series_id for action=get_series_info
   containerExtension?: string;
@@ -134,6 +136,7 @@ export interface PlaylistSource {
   jsonPortalConfig?: JsonPortalSourceConfig;
   defaultStreamHeaders?: StreamHttpHeaders;
   lastServerNotification?: string;
+  liveCategoryOrder?: string[];
   vodCategoryOrder?: string[];
   seriesCategoryOrder?: string[];
   enabled: boolean;
@@ -168,6 +171,7 @@ export type AppTab = 'home' | 'live' | 'epg' | 'vod' | 'series' | 'favorites' | 
 export type AppTheme = 'dark' | 'light' | 'oled' | 'soft_dark';
 export type UiDensity = 'comfortable' | 'compact';
 export type HomeLayoutMode = 'easy' | 'classic';
+export type RadioInterfaceStyle = 'vinyl_studio' | 'spectrum_pulse' | 'analog_tuner' | 'minimal_zen';
 export type AccentColorId = 'teal' | 'emerald' | 'blue' | 'purple' | 'gold' | 'ruby' | 'pink' | 'coral';
 export type DnsProviderId = 'cloudflare' | 'google' | 'hybrid' | 'quad9' | 'adguard' | 'system' | 'custom';
 export type AntiBlockMode = 'smart' | 'local_proxy' | 'ip_direct' | 'custom_relay';
@@ -205,7 +209,9 @@ export interface AppSettings {
   autoRecoveryRetries: number;
   parentalPin: string;
   parentalControlActive: boolean;
+  adultLockMigratedV1?: boolean;
   lockedCategories?: string[]; // Channel categories / groups hidden or locked by PIN
+  hiddenCategoriesByPlaylist?: Record<string, string[]>; // Hidden live channel groups by playlist ID
   lockedVodGenres?: string[]; // VOD genres or categories hidden or locked by PIN
   lockedChannelIds?: string[]; // Individual channel IDs locked by PIN
   hideLockedContent?: boolean; // Whether to completely hide locked channels and VODs from list
@@ -213,6 +219,8 @@ export interface AppSettings {
   lanPort: number;
   activeLanguage: string;
   showLivePreview: boolean;
+  radioInterface?: RadioInterfaceStyle;
+  radioVisualizerActive?: boolean;
   // Smart DNS & Network Resolver Settings
   dnsProvider?: DnsProviderId; // Default = 'cloudflare' (1.1.1.1 / 8.8.8.8)
   primaryDns?: string;         // e.g. '1.1.1.1', '8.8.8.8', '4.4.4.4'

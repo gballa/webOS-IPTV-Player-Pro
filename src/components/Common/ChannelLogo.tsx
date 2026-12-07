@@ -92,7 +92,7 @@ export const ChannelLogo: React.FC<ChannelLogoProps> = React.memo(({
   }, [currentSrc]);
 
   // Fallback high-contrast monogram
-  if (!currentSrc || !monogram === false) {
+  if (!currentSrc) {
     const badge = monogram || ChannelLogoService.getMonogram(channelName);
     return (
       <div

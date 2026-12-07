@@ -11,8 +11,11 @@ import {
   DemuxSniffMode,
   RedirectHeaderPolicy,
   ProxyTransportSettings,
+  RadioInterfaceStyle,
 } from '../../types/iptv';
 import { StorageService, ACCENT_OPTIONS } from '../../services/StorageService';
+import { DEFAULT_ADULT_CATEGORIES } from '../../services/ParentalService';
+import { PinEntryModal } from '../Common/PinEntryModal';
 import { LanCompanionService } from '../../services/LanCompanionService';
 import {
   JsonPortalService,
@@ -77,7 +80,9 @@ import {
   TvPaletteIcon,
   TvPortalIcon,
   TvInfoIcon,
+  TvRadioIcon,
 } from '../Common/TvAppIcons';
+import { RadioStageView, RADIO_INTERFACE_OPTIONS } from '../Player/RadioStageView';
 import {
   SettingSectionHeader,
   SettingCard,
@@ -109,7 +114,7 @@ export interface SettingsViewProps {
   onCancelSleepTimer?: () => void;
   programs?: Program[];
   onUpdatePrograms?: (updated: Program[]) => void;
-  initialSection?: 'sources' | 'playback' | 'dns' | 'theme' | 'lan' | 'parental' | 'database' | 'about';
+  initialSection?: 'sources' | 'playback' | 'dns' | 'theme' | 'radio' | 'lan' | 'parental' | 'database' | 'about';
   onBackToHome?: () => void;
 }
 
@@ -199,7 +204,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { t, locale, localeMeta, supportedLocales, setLocale, formatNumber } = useTranslation();
 
   const [activeSection, setActiveSection] = useState<
-    'sources' | 'playback' | 'dns' | 'theme' | 'lan' | 'parental' | 'database' | 'about'
+    'sources' | 'playback' | 'dns' | 'theme' | 'radio' | 'lan' | 'parental' | 'database' | 'about'
   >(initialSection || 'sources');
 
   useEffect(() => {
@@ -241,6 +246,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [customVodGenreInput, setCustomVodGenreInput] = useState('');
   const [parentalNotice, setParentalNotice] = useState<string | null>(null);
+  const [isParentalSettingsUnlocked, setIsParentalSettingsUnlocked] = useState(false);
+  const [isHiddenCategoryManagerOpen, setIsHiddenCategoryManagerOpen] = useState(false);
+  const [isHiddenCategoryPinOpen, setIsHiddenCategoryPinOpen] = useState(false);
+  const [hiddenCategoryPlaylistId, setHiddenCategoryPlaylistId] = useState(
+    () => playlists[0]?.id || 'default-curated'
+  );
+  const [pendingParentalAction, setPendingParentalAction] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
+
+  const requireParentalPin = (label: string, run: () => void) => {
+    if (!settings.parentalControlActive || isParentalSettingsUnlocked) {
+      run();
+      return;
+    }
+    setPendingParentalAction({ label, run });
+  };
+
+  useEffect(() => {
+    if (activeSection !== 'parental') {
+      setIsHiddenCategoryManagerOpen(false);
+      setIsHiddenCategoryPinOpen(false);
+    }
+  }, [activeSection]);
+
+  const hiddenCategoryPlaylistOptions = Array.from(
+    new Map([
+      ...playlists.map((playlist) => [playlist.id, playlist.name] as const),
+      ...channels.map((channel) => {
+        const id = (channel.sourceId || 'default-curated').trim() || 'default-curated';
+        return [id, playlists.find((playlist) => playlist.id === id)?.name || id] as const;
+      }),
+      ...Object.keys(settings.hiddenCategoriesByPlaylist || {}).map((id) => [
+        id,
+        playlists.find((playlist) => playlist.id === id)?.name || id,
+      ] as const),
+    ])
+  ).map(([id, name]) => ({ id, name }));
+
+  const hiddenCategoryNames = Array.from(
+    new Set([
+      ...channels
+        .filter(
+          (channel) =>
+            ((channel.sourceId || 'default-curated').trim() || 'default-curated') === hiddenCategoryPlaylistId
+        )
+        .map((channel) => (channel.group || 'General').trim() || 'General'),
+      ...(settings.hiddenCategoriesByPlaylist?.[hiddenCategoryPlaylistId] || []),
+    ])
+  ).sort((a, b) => a.localeCompare(b));
+
+  const toggleHiddenPlaylistCategory = (category: string) => {
+    const currentMap = settings.hiddenCategoriesByPlaylist || {};
+    const current = currentMap[hiddenCategoryPlaylistId] || [];
+    const nextCategories = current.some((group) => group.toLowerCase() === category.toLowerCase())
+      ? current.filter((group) => group.toLowerCase() !== category.toLowerCase())
+      : [...current, category];
+    const nextMap = { ...currentMap };
+    if (nextCategories.length > 0) nextMap[hiddenCategoryPlaylistId] = nextCategories;
+    else delete nextMap[hiddenCategoryPlaylistId];
+    const updated = { ...settings, hiddenCategoriesByPlaylist: nextMap };
+    onUpdateSettings(updated);
+    StorageService.saveSettings(updated);
+  };
 
   // Sleep timer custom slider state (minutes)
   const [customSleepMinutes, setCustomSleepMinutes] = useState(settings.sleepTimerMinutes || 30);
@@ -689,6 +759,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const NAV_ITEMS = [
     { id: 'sources' as const, labelKey: 'settings.navSources' as const, icon: TvPlaylistsIcon },
     { id: 'theme' as const, labelKey: 'settings.navTheme' as const, icon: TvPaletteIcon },
+    { id: 'radio' as const, labelKey: 'settings.navRadio' as const, icon: TvRadioIcon },
     { id: 'playback' as const, labelKey: 'settings.navPlayback' as const, icon: TvLiveIcon },
     { id: 'dns' as const, labelKey: 'settings.navDns' as const, icon: TvDnsIcon },
     { id: 'lan' as const, labelKey: 'settings.navLan' as const, icon: TvQrIcon },
@@ -1976,6 +2047,108 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
+        {/* Section 2B: Radio Interface */}
+        {activeSection === 'radio' && (() => {
+          const activeRadioStyle: RadioInterfaceStyle = settings.radioInterface || 'vinyl_studio';
+          const activeOption =
+            RADIO_INTERFACE_OPTIONS.find((opt) => opt.id === activeRadioStyle) ||
+            RADIO_INTERFACE_OPTIONS[0];
+
+          return (
+            <div className="max-w-5xl space-y-6">
+              <SettingSectionHeader
+                title={t('settings.radio.headerTitle')}
+                subtitle={t('settings.radio.headerSubtitle')}
+                icon={TvRadioIcon}
+                badge={t(activeOption.titleKey)}
+                badgeVariant="accent"
+              />
+
+              {/* Live Stage Preview Card */}
+              <SettingCard title={t('settings.radio.livePreviewTitle')}>
+                <div className="relative h-52 sm:h-60 w-full rounded-2xl overflow-hidden border border-white/10 bg-[#06080e]">
+                  <RadioStageView
+                    channel={{
+                      id: 'demo-radio',
+                      num: 101,
+                      name: 'Radio Tirana · Chill FM',
+                      group: 'Radio',
+                      audioCodec: 'AAC Stereo',
+                    }}
+                    styleId={activeRadioStyle}
+                    visualizerActive={settings.radioVisualizerActive !== false}
+                    isPlaying={true}
+                    status="playing"
+                    variant="settings_demo"
+                  />
+                </div>
+              </SettingCard>
+
+              {/* 2×2 Radio Stage Layout Selector Grid */}
+              <SettingCard title={t('settings.radio.layoutsCardTitle')}>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {RADIO_INTERFACE_OPTIONS.map((opt) => {
+                    const isSelected = activeRadioStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-tv-primary-focus={isSelected ? 'true' : undefined}
+                        onClick={() => {
+                          const updated: AppSettings = {
+                            ...settings,
+                            radioInterface: opt.id,
+                          };
+                          onUpdateSettings(updated);
+                          StorageService.saveSettings(updated);
+                        }}
+                        className={`tv-focusable p-4 rounded-2xl border text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                          isSelected
+                            ? 'bg-[var(--tv-accent-subtle)] border-[var(--tv-accent)] text-white shadow-lg'
+                            : 'bg-[#121622] border-white/10 text-zinc-200 hover:border-white/25 hover:bg-[#171c2b]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-base font-extrabold text-white">
+                            {t(opt.titleKey)}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-xs font-mono font-bold shrink-0 ${
+                              isSelected
+                                ? 'bg-[var(--tv-accent)] text-black'
+                                : 'bg-white/10 text-zinc-300'
+                            }`}
+                          >
+                            {opt.badge}
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          {t(opt.descKey)}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </SettingCard>
+
+              {/* Animated Audio Visualizer Toggle */}
+              <SettingToggle
+                title={t('settings.radio.visualizerLabel')}
+                description={t('settings.radio.visualizerDesc')}
+                checked={settings.radioVisualizerActive !== false}
+                onChange={(checked) => {
+                  const updated: AppSettings = {
+                    ...settings,
+                    radioVisualizerActive: checked,
+                  };
+                  onUpdateSettings(updated);
+                  StorageService.saveSettings(updated);
+                }}
+              />
+            </div>
+          );
+        })()}
+
         {/* Section 3: Player & Buffer */}
         {activeSection === 'playback' && (
           <div className="max-w-5xl space-y-6">
@@ -3178,6 +3351,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Section 6: Parental Controls */}
         {activeSection === 'parental' && (
+          isHiddenCategoryManagerOpen ? (
+          <div className="max-w-5xl space-y-6">
+            <SettingSectionHeader
+              title={t('settings.parental.hiddenCategoriesTitle')}
+              subtitle={t('settings.parental.hiddenCategoriesDesc')}
+              icon={EyeOff}
+            />
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm text-zinc-400">{t('settings.parental.hiddenCategoriesPinNote')}</p>
+              <SettingActionButton
+                label={t('settings.parental.backToParental')}
+                variant="secondary"
+                onClick={() => setIsHiddenCategoryManagerOpen(false)}
+              />
+            </div>
+            <SettingCard
+              title={t('settings.parental.hiddenCategoriesTitle')}
+              description={t('settings.parental.hiddenCategoriesDesc')}
+              badge={t('settings.parental.hiddenBadge', {
+                count: formatNumber(settings.hiddenCategoriesByPlaylist?.[hiddenCategoryPlaylistId]?.length || 0),
+              })}
+            >
+              <div className="space-y-4">
+                <label className="flex flex-col gap-2 text-xs font-bold text-zinc-300 max-w-xl">
+                  <span>{t('settings.parental.playlistSelector')}</span>
+                  <select
+                    value={hiddenCategoryPlaylistId}
+                    onChange={(event) => setHiddenCategoryPlaylistId(event.target.value)}
+                    className="tv-focusable bg-[#0b0d14] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                  >
+                    {hiddenCategoryPlaylistOptions.map((playlist) => (
+                      <option key={playlist.id} value={playlist.id}>{playlist.name}</option>
+                    ))}
+                  </select>
+                </label>
+
+                {hiddenCategoryNames.length === 0 ? (
+                  <div className="rounded-xl border border-white/10 bg-white/[0.03] p-5 text-sm text-zinc-400">
+                    {t('settings.parental.noChannelCategories')}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[55vh] overflow-y-auto pr-1">
+                    {hiddenCategoryNames.map((category) => {
+                      const isHidden = (settings.hiddenCategoriesByPlaylist?.[hiddenCategoryPlaylistId] || [])
+                        .some((hidden) => hidden.toLowerCase() === category.toLowerCase());
+                      return (
+                        <button
+                          key={category}
+                          type="button"
+                          aria-pressed={isHidden}
+                          onClick={() => toggleHiddenPlaylistCategory(category)}
+                          className={`tv-focusable min-h-[3rem] rounded-xl px-3.5 py-2.5 border flex items-center justify-between gap-3 text-left transition-colors ${
+                            isHidden
+                              ? 'bg-amber-500/15 border-amber-400/40 text-amber-100'
+                              : 'bg-[#171b26] border-white/10 text-zinc-200 hover:border-white/25'
+                          }`}
+                        >
+                          <span className="truncate text-sm font-semibold">{category}</span>
+                          <span className="flex items-center gap-1.5 text-xs font-bold shrink-0">
+                            {isHidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            {t(isHidden ? 'settings.parental.categoryHidden' : 'settings.parental.categoryVisible')}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </SettingCard>
+          </div>
+          ) : (
           <div className="max-w-5xl space-y-6">
             <SettingSectionHeader
               title={t('settings.parental.headerTitle')}
@@ -3203,6 +3447,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
+            <SettingCard
+              title={t('settings.parental.hiddenCategoriesTitle')}
+              description={t('settings.parental.hiddenCategoriesDesc')}
+              headerAction={
+                <SettingActionButton
+                  label={t('settings.parental.openHiddenCategories')}
+                  variant="primary"
+                  icon={Lock}
+                  onClick={() => setIsHiddenCategoryPinOpen(true)}
+                />
+              }
+            >
+              <p className="text-xs text-zinc-400">{t('settings.parental.hiddenCategoriesPinNote')}</p>
+            </SettingCard>
+
             {/* Master Toggle & PIN */}
             <SettingCard title={t('settings.parental.securityCardTitle')}>
               <div className="space-y-4">
@@ -3212,14 +3471,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   checked={!!settings.parentalControlActive}
                   dataTvPrimaryFocus
                   onChange={(checked) => {
-                    const updated = { ...settings, parentalControlActive: checked };
-                    onUpdateSettings(updated);
-                    StorageService.saveSettings(updated);
-                    setParentalNotice(
-                      checked
-                        ? t('settings.parental.activatedNotice')
-                        : t('settings.parental.disabledNotice')
-                    );
+                    const applyToggle = () => {
+                      const updated = { ...settings, parentalControlActive: checked };
+                      onUpdateSettings(updated);
+                      StorageService.saveSettings(updated);
+                      setParentalNotice(
+                        checked
+                          ? t('settings.parental.activatedNotice')
+                          : t('settings.parental.disabledNotice')
+                      );
+                    };
+                    if (!checked && settings.parentalControlActive) {
+                      requireParentalPin(t('settings.parental.masterLabel'), applyToggle);
+                    } else {
+                      applyToggle();
+                    }
                   }}
                   icon={Shield}
                 />
@@ -3246,7 +3512,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => setShowPin(!showPin)}
+                        onClick={() => {
+                          if (!showPin) {
+                            requireParentalPin(t('settings.parental.pinLabel'), () => setShowPin(true));
+                          } else {
+                            setShowPin(false);
+                          }
+                        }}
                         className="tv-focusable absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
                       >
                         {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -3259,12 +3531,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       disabled={pinInput.length !== 4}
                       onClick={() => {
                         if (pinInput.length === 4) {
-                          const updated = { ...settings, parentalPin: pinInput };
-                          onUpdateSettings(updated);
-                          StorageService.saveSettings(updated);
-                          setParentalNotice(
-                            t('settings.parental.pinSavedNotice', { pin: pinInput })
-                          );
+                          requireParentalPin(t('settings.parental.savePinBtn'), () => {
+                            const updated = { ...settings, parentalPin: pinInput };
+                            onUpdateSettings(updated);
+                            StorageService.saveSettings(updated);
+                            setParentalNotice(t('settings.parental.pinSavedNotice'));
+                          });
                         }
                       }}
                       className="min-h-[2.5rem] px-3.5 py-1 text-xs"
@@ -3298,9 +3570,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     label={t('settings.parental.lock18Btn')}
                     variant="danger"
                     onClick={() => {
-                      const adultDefaults = ['Adult', 'XXX', '18+', 'For Adults'];
                       const current = settings.lockedCategories || [];
-                      const merged = Array.from(new Set([...current, ...adultDefaults]));
+                      const merged = Array.from(new Set([...current, ...DEFAULT_ADULT_CATEGORIES]));
                       const updated = { ...settings, lockedCategories: merged };
                       onUpdateSettings(updated);
                       StorageService.saveSettings(updated);
@@ -3311,9 +3582,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     label={t('settings.parental.unlockAllBtn')}
                     variant="secondary"
                     onClick={() => {
-                      const updated = { ...settings, lockedCategories: [] };
-                      onUpdateSettings(updated);
-                      StorageService.saveSettings(updated);
+                      requireParentalPin(t('settings.parental.unlockAllBtn'), () => {
+                        const updated = { ...settings, lockedCategories: [] };
+                        onUpdateSettings(updated);
+                        StorageService.saveSettings(updated);
+                      });
                     }}
                     className="min-h-[2.25rem] px-3 py-1 text-xs"
                   />
@@ -3371,13 +3644,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           key={category}
                           type="button"
                           onClick={() => {
-                            const current = settings.lockedCategories || [];
-                            const updatedList = isLocked
-                              ? current.filter((l) => l.toLowerCase() !== category.toLowerCase())
-                              : [...current, category];
-                            const updated = { ...settings, lockedCategories: updatedList };
-                            onUpdateSettings(updated);
-                            StorageService.saveSettings(updated);
+                            const applyChipToggle = () => {
+                              const current = settings.lockedCategories || [];
+                              const updatedList = isLocked
+                                ? current.filter((l) => l.toLowerCase() !== category.toLowerCase())
+                                : [...current, category];
+                              const updated = { ...settings, lockedCategories: updatedList };
+                              onUpdateSettings(updated);
+                              StorageService.saveSettings(updated);
+                            };
+                            if (isLocked) {
+                              requireParentalPin(category, applyChipToggle);
+                            } else {
+                              applyChipToggle();
+                            }
                           }}
                           className={`tv-focusable px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center space-x-1.5 border transition-all cursor-pointer ${
                             isLocked
@@ -3514,6 +3794,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </SettingCard>
           </div>
+          )
         )}
 
         {/* Section 7: Storage & Cache */}
@@ -3877,6 +4158,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
+      {pendingParentalAction && (
+        <PinEntryModal
+          isOpen={Boolean(pendingParentalAction)}
+          onClose={() => setPendingParentalAction(null)}
+          onSuccess={() => {
+            const action = pendingParentalAction;
+            setIsParentalSettingsUnlocked(true);
+            setPendingParentalAction(null);
+            action?.run();
+          }}
+          correctPin={settings.parentalPin || '0000'}
+          targetName={pendingParentalAction.label}
+          description={t('settings.parental.masterDesc')}
+        />
+      )}
+      <PinEntryModal
+        isOpen={isHiddenCategoryPinOpen}
+        onClose={() => setIsHiddenCategoryPinOpen(false)}
+        onSuccess={() => {
+          setIsHiddenCategoryPinOpen(false);
+          setIsHiddenCategoryManagerOpen(true);
+        }}
+        correctPin={settings.parentalPin || '0000'}
+        targetName={t('settings.parental.hiddenCategoriesTitle')}
+        description={t('settings.parental.hiddenCategoriesPinDesc')}
+      />
     </div>
   );
 };

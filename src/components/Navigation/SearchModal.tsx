@@ -6,8 +6,9 @@ import {
   TvGuideIcon,
   TvMoviesIcon,
 } from '../Common/TvAppIcons';
-import { Channel, Program, VodItem } from '../../types/iptv';
+import { AppSettings, Channel, Program, VodItem } from '../../types/iptv';
 import { ChannelLogo } from '../Common/ChannelLogo';
+import { ParentalService } from '../../services/ParentalService';
 import { VoiceSearchService, VoiceSearchState } from '../../services/VoiceSearchService';
 import { useTranslation } from '../../i18n';
 
@@ -17,6 +18,7 @@ interface SearchModalProps {
   channels: Channel[];
   programs: Program[];
   vodItems: VodItem[];
+  settings?: AppSettings;
   onSelectChannel: (channel: Channel, goFullscreen?: boolean) => void;
   onSelectVod: (vod: VodItem) => void;
 }
@@ -27,6 +29,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   channels,
   programs,
   vodItems,
+  settings,
   onSelectChannel,
   onSelectVod,
 }) => {
@@ -73,21 +76,34 @@ export const SearchModal: React.FC<SearchModalProps> = ({
     const q = query.trim().toLowerCase();
     if (!q) return { channels: [], programs: [], vod: [] };
 
-    const matchedChannels = channels.filter(c =>
+    const safeChannels = settings?.parentalControlActive
+      ? channels.filter((c) => !ParentalService.isChannelLocked(c, settings))
+      : channels;
+    const safeChannelIds = settings?.parentalControlActive
+      ? new Set(safeChannels.map((c) => c.id))
+      : null;
+
+    const matchedChannels = safeChannels.filter(c =>
       c.name.toLowerCase().includes(q) ||
       c.num.toString().includes(q) ||
       c.group.toLowerCase().includes(q)
     ).slice(0, 8);
 
     const matchedPrograms = programs.filter(p =>
-      p.title.toLowerCase().includes(q) ||
-      p.description.toLowerCase().includes(q) ||
-      (p.category && p.category.toLowerCase().includes(q))
+      (!safeChannelIds || safeChannelIds.has(p.channelId)) &&
+      (
+        p.title.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        (p.category && p.category.toLowerCase().includes(q))
+      )
     ).slice(0, 6);
 
     const matchedVod = vodItems.filter(v =>
-      v.title.toLowerCase().includes(q) ||
-      (v.genre && v.genre.toLowerCase().includes(q))
+      (!settings?.parentalControlActive || !ParentalService.isVodLocked(v, settings)) &&
+      (
+        v.title.toLowerCase().includes(q) ||
+        (v.genre && v.genre.toLowerCase().includes(q))
+      )
     ).slice(0, 6);
 
     return {
@@ -95,7 +111,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       programs: matchedPrograms,
       vod: matchedVod,
     };
-  }, [query, channels, programs, vodItems]);
+  }, [query, channels, programs, vodItems, settings]);
 
   if (!isOpen) return null;
 

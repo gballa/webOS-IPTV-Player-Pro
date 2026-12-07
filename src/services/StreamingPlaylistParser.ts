@@ -2,6 +2,7 @@ import { Channel, StreamHttpHeaders, VodItem } from '../types/iptv';
 import { DnsService } from './DnsService';
 import { JsonPortalService } from './JsonPortalService';
 import { normalizeGroupName, inferChannelGroup } from './PlaylistParser';
+import { isIntrinsicAdultText } from './ParentalService';
 
 export interface StreamingParseProgress {
   phase: string;
@@ -650,6 +651,8 @@ export class StreamingPlaylistParser {
                 var isMovie = lowerUrl.indexOf('/movie/') !== -1 || isVodContainer || /\\bvod\\b/i.test(lowerGroup);
                 if (isMovie) {
                   var movGroup = normGroup(rawGroup, '') || 'Uncategorized';
+                  var movLower = (cleanTitle + ' ' + movGroup).toLowerCase();
+                  var movAdult = movLower.indexOf('18+') !== -1 || movLower.indexOf('+18') !== -1 || movLower.indexOf('adult') !== -1 || movLower.indexOf('territur') !== -1 || /\\b(xxx|porn|porno|erotic|nsfw)\\b/i.test(movLower);
                   movies.push({
                     id: 'vod-' + chNo,
                     title: cleanTitle,
@@ -660,10 +663,12 @@ export class StreamingPlaylistParser {
                     genre: movGroup,
                     streamUrl: line,
                     streamHeaders: itemHeaders || undefined,
+                    isAdult: movAdult ? true : undefined,
                     year: extractYr(cleanTitle) || undefined
                   });
                 } else {
                   var lowerCombo = lowerTitle + ' ' + lowerGroup;
+                  var chAdult = lowerCombo.indexOf('18+') !== -1 || lowerCombo.indexOf('+18') !== -1 || lowerCombo.indexOf('adult') !== -1 || lowerCombo.indexOf('territur') !== -1 || /\\b(xxx|porn|porno|erotic|nsfw)\\b/i.test(lowerCombo);
                   var res = (lowerCombo.indexOf('4k') !== -1 || lowerCombo.indexOf('uhd') !== -1) ? '4K' : ((lowerCombo.indexOf('720p') !== -1 || lowerCombo.indexOf('sd') !== -1) ? '720p' : '1080p');
                   var hdr = lowerCombo.indexOf('hdr') !== -1 ? 'HDR10' : 'SDR';
                   var num = tvgChno ? parseInt(tvgChno, 10) : chNo;
@@ -675,6 +680,7 @@ export class StreamingPlaylistParser {
                     group: groupTitle,
                     streamUrl: line,
                     streamHeaders: itemHeaders || undefined,
+                    isAdult: chAdult ? true : undefined,
                     epgId: tvgId || undefined,
                     catchupDays: catchupDays ? parseInt(catchupDays, 10) : undefined,
                     resolution: res,
@@ -912,6 +918,7 @@ export class StreamingPlaylistParser {
 
     if (isMovie) {
       const movGroup = normalizeGroupName(rawGroupAttr) || 'Uncategorized';
+      const isAdult = isIntrinsicAdultText(movGroup) || isIntrinsicAdultText(cleanTitle);
       movies.push({
         id: `vod-${Math.random().toString(36).substring(2, 9)}`,
         title: cleanTitle,
@@ -922,6 +929,7 @@ export class StreamingPlaylistParser {
         genre: movGroup,
         streamUrl,
         streamHeaders,
+        ...(isAdult ? { isAdult: true } : {}),
         year: this.extractYear(cleanTitle) || undefined,
       });
       return;
@@ -954,6 +962,7 @@ export class StreamingPlaylistParser {
     }
 
     const num = tvgChno ? parseInt(tvgChno, 10) : fallbackNum;
+    const isAdult = isIntrinsicAdultText(groupTitle) || isIntrinsicAdultText(cleanTitle);
 
     channels.push({
       id: `ch-${tvgId || ''}-${num}-${Math.random().toString(36).substring(2, 7)}`,
@@ -963,6 +972,7 @@ export class StreamingPlaylistParser {
       group: groupTitle,
       streamUrl: streamUrl.trim(),
       streamHeaders,
+      ...(isAdult ? { isAdult: true } : {}),
       epgId: tvgId || undefined,
       catchupDays: catchupDays ? parseInt(catchupDays, 10) : undefined,
       resolution,

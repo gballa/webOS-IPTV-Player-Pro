@@ -1,7 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { Channel, Program, AppSettings, PlaylistSource } from '../../types/iptv';
-import { DnsService } from '../../services/DnsService';
+import { Channel, Program, AppSettings, PlaylistSource, PlaybackStatus } from '../../types/iptv';
+import { PlaybackEngine } from '../../services/PlaybackEngine';
 import { JsonPortalService } from '../../services/JsonPortalService';
+import { StorageService } from '../../services/StorageService';
+import { ParentalService } from '../../services/ParentalService';
 import { VirtualList } from '../Common/VirtualList';
 import {
   Heart,
@@ -20,16 +22,17 @@ import {
   Gauge,
   X,
   LayoutGrid,
-  ChevronRight,
 } from 'lucide-react';
 import {
   TvLiveIcon,
   TvMoviesIcon,
   TvFavoritesIcon,
   TvSearchIcon,
+  TvGuideIcon,
 } from '../Common/TvAppIcons';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { NumberOverlay } from '../Player/NumberOverlay';
+import { RadioStageView, isRadioStreamChannel } from '../Player/RadioStageView';
 import { PinEntryModal } from '../Common/PinEntryModal';
 import { ChannelLogo } from '../Common/ChannelLogo';
 import { useTranslation } from '../../i18n';
@@ -41,9 +44,15 @@ export interface ChannelBrowserProps {
   favoriteIds: string[];
   recentIds: string[];
   currentChannel: Channel;
+  activePlayingChannel?: Channel | null;
   showLivePreview: boolean;
   settings?: AppSettings;
   onSelectChannel: (channel: Channel, goFullscreen?: boolean, bypassParental?: boolean) => void;
+  /** Session unlocks owned by the app. The browser mirrors these so a PIN entered here is visible to playback. */
+  unlockedGroups?: ReadonlySet<string>;
+  onUnlockGroup?: (groupName: string) => void;
+  onRelockGroups?: () => void;
+  onReorderChannels?: (reordered: Channel[]) => void;
   onToggleFavorite: (channelId: string) => void;
   onOpenFullscreen: () => void;
   onBackToHome?: () => void;
@@ -52,14 +61,12 @@ export interface ChannelBrowserProps {
 export function getChannelTechSpecs(ch: Channel) {
   let codec = ch.codec;
   let bitrateKbps = ch.bitrateKbps;
-  let fps = ch.fps || (ch.resolution === '4K' ? 60 : 50);
+  const fps = ch.fps || (ch.resolution === '4K' ? 60 : 50);
   let audioCodec = ch.audioCodec;
 
   if (!codec) {
     if (ch.resolution === '4K') {
       codec = 'HEVC / H.265';
-    } else if (ch.resolution === '720p') {
-      codec = 'H.264 / AVC';
     } else {
       codec = 'H.264 / AVC';
     }
@@ -99,8 +106,7 @@ export function getCategoryIcon(group: string, isSelected: boolean) {
   if (group === 'FAVORITES') {
     return (
       <TvFavoritesIcon
-        className={`w-5 h-5 shrink-0 ${isSelected ? 'text-white' : 'text-rose-500'
-          }`}
+        className={`w-5 h-5 shrink-0 ${isSelected ? 'text-white' : 'text-rose-500'}`}
       />
     );
   }
@@ -140,35 +146,169 @@ export function getCategoryIcon(group: string, isSelected: boolean) {
   return <Layers className="w-5 h-5 shrink-0 text-zinc-400" />;
 }
 
-type LiveTvPane = 'categories' | 'channels' | 'epg';
-type ChannelSortMode = 'num' | 'name' | 'quality';
+type LiveTvPane = 'categories' | 'channels' | 'preview' | 'epg';
+type ChannelSortMode = 'default' | 'name' | 'quality';
+type MoveTarget =
+  | { kind: 'category'; groupName: string }
+  | { kind: 'channel'; channelId: string }
+  | null;
 
 interface ChannelBrowserSessionState {
   selectedGroup: string;
   sortBy: ChannelSortMode;
   searchQuery: string;
   isSearchOpen: boolean;
-  unlockedCategories: string[];
 }
 
 let savedChannelBrowserState: ChannelBrowserSessionState = {
   selectedGroup: 'ALL',
-  sortBy: 'num',
+  sortBy: 'default',
   searchQuery: '',
   isSearchOpen: false,
-  unlockedCategories: [],
 };
+
+function releasePreviewDecoder(videoEl: HTMLVideoElement | null) {
+  if (!videoEl) return;
+  try {
+    videoEl.pause();
+    if (videoEl.hasAttribute('src') || videoEl.currentSrc) {
+      videoEl.removeAttribute('src');
+      videoEl.load();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function normalizeGroupName(raw?: string): string {
+  return (raw || 'General').trim() || 'General';
+}
+
+/** Category PIN reveals that category's channel list. A PIN for one channel tunes it. */
+export function applyLiveCategoryPinUnlock(input: {
+  pendingLockTarget: string | null;
+  pendingDialChannel: Channel | null;
+}): { unlockGroup: string | null; playChannel: Channel | null; revealGroup: string | null } {
+  if (!input.pendingLockTarget) {
+    return { unlockGroup: null, playChannel: null, revealGroup: null };
+  }
+  if (input.pendingDialChannel) {
+    return {
+      unlockGroup: input.pendingLockTarget,
+      playChannel: input.pendingDialChannel,
+      revealGroup: null,
+    };
+  }
+  return {
+    unlockGroup: input.pendingLockTarget,
+    playChannel: null,
+    revealGroup: input.pendingLockTarget,
+  };
+}
+
+export interface TodayScheduleSlot {
+  id: string;
+  title: string;
+  description: string | null;
+  start: number;
+  end: number;
+  startStr: string;
+  endStr: string;
+  isLive: boolean;
+  isNext: boolean;
+  progressPct: number;
+}
+
+export function isGenuineEpgProgram(prog?: Program | null): prog is Program {
+  if (!prog || typeof prog.title !== 'string') return false;
+  const trimmedTitle = prog.title.trim();
+  if (!trimmedTitle) return false;
+  if (prog.id && (prog.id.startsWith('prog-gen-') || prog.id.startsWith('synth-'))) {
+    return false;
+  }
+  if (/—\s*(Live Broadcast|Block #\d+)$/i.test(trimmedTitle)) return false;
+  if (trimmedTitle.toLowerCase() === 'scheduled broadcast') return false;
+  if (!Number.isFinite(prog.start) || !Number.isFinite(prog.end) || prog.end <= prog.start) {
+    return false;
+  }
+  return true;
+}
+
+export function cleanEpgDescription(description?: string | null): string | null {
+  if (!description || typeof description !== 'string') return null;
+  const trimmed = description.trim();
+  if (!trimmed) return null;
+  if (/^Scheduled broadcast on .+ Streamed in /i.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function buildTodaySchedule(
+  programsForChannel: Program[] | undefined,
+  nowMs: number,
+  formatTimeFn: (ms: number, opts?: Intl.DateTimeFormatOptions) => string,
+  maxItems = 8
+): TodayScheduleSlot[] {
+  if (!programsForChannel || programsForChannel.length === 0) return [];
+
+  const nowDate = new Date(nowMs);
+  const startOfDay = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+  // Include rest of Today (with a 6h horizon near midnight so late-night viewers still see upcoming shows)
+  const horizonEnd = Math.max(startOfDay + 86_400_000, nowMs + 6 * 3_600_000);
+
+  const genuineActiveOrUpcoming: Program[] = [];
+  for (let i = 0; i < programsForChannel.length; i++) {
+    const p = programsForChannel[i];
+    if (!isGenuineEpgProgram(p)) continue;
+    if (p.end > nowMs && p.start < horizonEnd) {
+      genuineActiveOrUpcoming.push(p);
+    }
+  }
+
+  if (genuineActiveOrUpcoming.length > 1) {
+    genuineActiveOrUpcoming.sort((a, b) => a.start - b.start);
+  }
+
+  const sliced = genuineActiveOrUpcoming.slice(0, Math.max(1, maxItems));
+  let markedNext = false;
+
+  return sliced.map((p) => {
+    const isLive = p.start <= nowMs && p.end > nowMs;
+    const isNext = !isLive && !markedNext && p.start >= nowMs;
+    if (isNext) markedNext = true;
+
+    const progressPct = isLive
+      ? Math.max(0, Math.min(100, Math.round(((nowMs - p.start) / (p.end - p.start)) * 100)))
+      : 0;
+
+    return {
+      id: p.id,
+      title: p.title.trim(),
+      description: cleanEpgDescription(p.description),
+      start: p.start,
+      end: p.end,
+      startStr: formatTimeFn(p.start, { hour: '2-digit', minute: '2-digit' }),
+      endStr: formatTimeFn(p.end, { hour: '2-digit', minute: '2-digit' }),
+      isLive,
+      isNext,
+      progressPct,
+    };
+  });
+}
 
 function checkCategoryLocked(
   groupName: string | undefined,
   settings: AppSettings | undefined,
   unlocked: Set<string>
 ): boolean {
-  if (!settings?.parentalControlActive || !groupName) return false;
-  if (unlocked.has(groupName)) return false;
-  const lockedList = Array.isArray(settings?.lockedCategories) ? settings.lockedCategories : [];
-  const target = groupName.toLowerCase();
-  return lockedList.some((k) => typeof k === 'string' && target.includes(k.toLowerCase()));
+  return ParentalService.isCategoryLocked(groupName, settings, unlocked);
 }
 
 function filterAndSortChannelList(params: {
@@ -183,26 +323,27 @@ function filterAndSortChannelList(params: {
   const { channels, selectedGroup, favSet, query, sortBy, settings, unlocked } = params;
   const q = query.trim().toLowerCase();
   const hasSearch = q.length > 0;
-  const hideLocked = Boolean(settings?.parentalControlActive && settings?.hideLockedContent);
 
   const list = channels.filter((ch) => {
-    if (hideLocked && checkCategoryLocked(ch.group, settings, unlocked)) {
+    // Always exclude locked channels from ALL, FAVORITES, SEARCH, and any locked category until PIN is entered
+    if (ParentalService.isChannelLocked(ch, settings, unlocked)) {
       return false;
     }
 
+    const chGroup = normalizeGroupName(ch.group);
     if (selectedGroup === 'FAVORITES') {
       if (!favSet.has(ch.id)) return false;
     } else if (selectedGroup === 'SEARCH') {
       // Show search results in SEARCH mode
     } else if (selectedGroup !== 'ALL') {
-      if (ch.group !== selectedGroup) return false;
+      if (chGroup !== selectedGroup) return false;
     }
 
     if (hasSearch) {
       return (
         ch.name.toLowerCase().includes(q) ||
         ch.num.toString().includes(q) ||
-        ch.group.toLowerCase().includes(q)
+        chGroup.toLowerCase().includes(q)
       );
     }
     return true;
@@ -218,7 +359,8 @@ function filterAndSortChannelList(params: {
       return scoreB - scoreA;
     });
   }
-  return [...list].sort((a, b) => a.num - b.num);
+  // 'default': preserve exact provider/custom playlist array order without re-sorting by ch.num
+  return list;
 }
 
 export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
@@ -226,26 +368,46 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   playlists,
   programs,
   favoriteIds,
-  recentIds,
   currentChannel,
+  activePlayingChannel,
   showLivePreview,
   settings,
   onSelectChannel,
+  unlockedGroups,
+  onUnlockGroup,
+  onRelockGroups,
+  onReorderChannels,
   onToggleFavorite,
-  onOpenFullscreen,
   onBackToHome,
 }) => {
   const { t, formatTime, formatNumber } = useTranslation();
 
-  // Compute restored session state & exact index of `currentChannel` synchronously on mount
+  // Optimistic ordered channel list synced from `channels` prop for 0ms Move reordering
+  const [orderedChannels, setOrderedChannels] = useState<Channel[]>(channels);
+  useEffect(() => {
+    setOrderedChannels(channels);
+  }, [channels]);
+
+  const [customCatOrder, setCustomCatOrder] = useState<string[]>(() =>
+    StorageService.getCustomCategoryOrder()
+  );
+  const [moveTarget, setMoveTarget] = useState<MoveTarget>(null);
+  const dragSourceRef = useRef<MoveTarget>(null);
+
+  // Compute restored session state & exact index of active/current channel synchronously on mount
   const initialHydrated = useMemo(() => {
-    const initialUnlocked = new Set<string>(savedChannelBrowserState.unlockedCategories);
+    const initialUnlocked = new Set<string>();
     const initialFavSet = new Set<string>(favoriteIds);
     const savedSort = savedChannelBrowserState.sortBy;
+    const rawSavedGroup = savedChannelBrowserState.selectedGroup;
+    const safeSavedGroup = ParentalService.isCategoryLocked(rawSavedGroup, settings, initialUnlocked)
+      ? 'ALL'
+      : rawSavedGroup;
+    const anchorChannel = activePlayingChannel || currentChannel;
 
     const candidateWithSavedFilter = filterAndSortChannelList({
       channels,
-      selectedGroup: savedChannelBrowserState.selectedGroup,
+      selectedGroup: safeSavedGroup,
       favSet: initialFavSet,
       query: savedChannelBrowserState.searchQuery,
       sortBy: savedSort,
@@ -253,18 +415,17 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       unlocked: initialUnlocked,
     });
 
-    const idxInSaved = currentChannel
-      ? candidateWithSavedFilter.findIndex((c) => c.id === currentChannel.id)
+    const idxInSaved = anchorChannel
+      ? candidateWithSavedFilter.findIndex((c) => c.id === anchorChannel.id)
       : -1;
 
     if (idxInSaved >= 0) {
       return {
-        selectedGroup: savedChannelBrowserState.selectedGroup,
+        selectedGroup: safeSavedGroup,
         sortBy: savedSort,
         searchQuery: savedChannelBrowserState.searchQuery,
         isSearchOpen: savedChannelBrowserState.isSearchOpen,
         focusedIndex: idxInSaved,
-        unlocked: initialUnlocked,
       };
     }
 
@@ -277,8 +438,8 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       settings,
       unlocked: initialUnlocked,
     });
-    const idxInAll = currentChannel
-      ? allFiltered.findIndex((c) => c.id === currentChannel.id)
+    const idxInAll = anchorChannel
+      ? allFiltered.findIndex((c) => c.id === anchorChannel.id)
       : -1;
 
     return {
@@ -287,17 +448,17 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       searchQuery: '',
       isSearchOpen: false,
       focusedIndex: idxInAll >= 0 ? idxInAll : 0,
-      unlocked: initialUnlocked,
     };
     // Intentionally evaluated once on mount to restore cursor to the clicked/active channel
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Navigation State Machine across 3 Columns
+  // Navigation State Machine across Categories, Channels, Preview Controls, and EPG
   const [activePane, setActivePane] = useState<LiveTvPane>('channels');
   const [selectedGroup, setSelectedGroup] = useState<string>(() => initialHydrated.selectedGroup);
   const [groupIndex, setGroupIndex] = useState<number>(0);
   const [focusedIndex, setFocusedIndex] = useState<number>(() => initialHydrated.focusedIndex);
+  const [previewBtnIndex, setPreviewBtnIndex] = useState<0 | 1>(0);
   const [epgIndex, setEpgIndex] = useState(0);
 
   // Search & Filter State
@@ -310,6 +471,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
 
   // Live Preview & Media State
   const [previewMuted, setPreviewMuted] = useState(true);
+  const [previewStatus, setPreviewStatus] = useState<PlaybackStatus>('idle');
   const [viewportHeight, setViewportHeight] = useState(() =>
     typeof window !== 'undefined' ? Math.max(480, window.innerHeight - 150) : 680
   );
@@ -321,11 +483,26 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     return 25.34;
   });
   const previewVideoRef = useRef<HTMLVideoElement>(null);
+  const previewEngineRef = useRef<PlaybackEngine | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const categoryItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const epgItemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  // Clear stale DOM button focus rings when Live TV mounts so our 3-pane cursor owns focus
+  const destroyPreviewEngine = useCallback(() => {
+    if (previewEngineRef.current) {
+      previewEngineRef.current.destroy();
+      previewEngineRef.current = null;
+    }
+    releasePreviewDecoder(previewVideoRef.current);
+  }, []);
+
+  const showTransientToast = useCallback((msg: string, durationMs = 1800) => {
+    setSortToast(msg);
+    clearTimeout(sortToastTimerRef.current);
+    sortToastTimerRef.current = setTimeout(() => setSortToast(null), durationMs);
+  }, []);
+
+  // Clear stale DOM button focus rings when Live TV mounts so our virtual cursor owns focus
   useEffect(() => {
     globalRemote.clearVisualFocus();
   }, []);
@@ -343,32 +520,46 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   const [dialBuffer, setDialBuffer] = useState('');
   const dialTimeoutRef = useRef<any>(null);
 
-  // Parental Security Lock State
+  // Local mirror of the app session unlock so the channel list updates in the same turn as the PIN.
   const [unlockedCategories, setUnlockedCategories] = useState<Set<string>>(
-    () => initialHydrated.unlocked
+    () => new Set(unlockedGroups ?? [])
   );
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pendingLockTarget, setPendingLockTarget] = useState<string | null>(null);
+  const [pendingDialChannel, setPendingDialChannel] = useState<Channel | null>(null);
 
-  // Persist browsing session so returning from VideoPlayer restores exact category, sort & unlocked state
+  useEffect(() => {
+    const incoming = unlockedGroups ?? new Set<string>();
+    setUnlockedCategories((prev) => {
+      if (prev.size === incoming.size && [...incoming].every((group) => prev.has(group))) return prev;
+      return new Set(incoming);
+    });
+  }, [unlockedGroups]);
+
+  // Persist browsing session (never persist unlockedCategories so 18+ auto-relocks on leaving Live TV)
   useEffect(() => {
     savedChannelBrowserState = {
       selectedGroup,
       sortBy,
       searchQuery,
       isSearchOpen,
-      unlockedCategories: Array.from(unlockedCategories),
     };
-  }, [selectedGroup, sortBy, searchQuery, isSearchOpen, unlockedCategories]);
+  }, [selectedGroup, sortBy, searchQuery, isSearchOpen]);
 
-  // Check if a category is protected by Parental Controls
+  // Check if a category or channel is protected by Parental Controls
   const isCategoryLocked = useCallback(
     (groupName?: string) => checkCategoryLocked(groupName, settings, unlockedCategories),
     [settings, unlockedCategories]
   );
 
-  // Cleanup remote dial & sort toast timers on unmount
+  const isChannelLocked = useCallback(
+    (ch?: Channel | null) => ParentalService.isChannelLocked(ch, settings, unlockedCategories),
+    [settings, unlockedCategories]
+  );
+
+  // Cleanup timers AND tear down preview PlaybackEngine/decoder on unmount so two decoders never run simultaneously
   useEffect(() => {
+    const videoElOnMount = previewVideoRef.current;
     return () => {
       if (dialTimeoutRef.current) {
         clearTimeout(dialTimeoutRef.current);
@@ -376,20 +567,27 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       if (sortToastTimerRef.current) {
         clearTimeout(sortToastTimerRef.current);
       }
+      if (previewEngineRef.current) {
+        previewEngineRef.current.destroy();
+        previewEngineRef.current = null;
+      }
+      releasePreviewDecoder(previewVideoRef.current || videoElOnMount);
     };
   }, []);
 
-  // Centralized parental-guarded fullscreen channel tune helper
+  // Centralized parental-guarded fullscreen channel tune helper (closes preview HTTP socket BEFORE fullscreen VideoPlayer opens)
   const tuneChannel = useCallback(
     (ch: Channel) => {
-      if (isCategoryLocked(ch.group)) {
-        setPendingLockTarget(ch.group);
+      if (isChannelLocked(ch)) {
+        setPendingLockTarget(normalizeGroupName(ch.group));
+        setPendingDialChannel(ch);
         setIsPinModalOpen(true);
       } else {
-        onSelectChannel(ch, true, unlockedCategories.has(ch.group));
+        destroyPreviewEngine();
+        onSelectChannel(ch, true, unlockedCategories.has(normalizeGroupName(ch.group)));
       }
     },
-    [isCategoryLocked, onSelectChannel, unlockedCategories]
+    [isChannelLocked, destroyPreviewEngine, onSelectChannel, unlockedCategories]
   );
 
   // Dynamic responsive viewport height and root font size sync for strict virtualization
@@ -406,7 +604,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Debounce search input for 10,000+ channel catalogs (skip when unchanged so mount never resets focusedIndex!)
+  // Debounce search input for 10,000+ channel catalogs (skip when unchanged so mount never resets focusedIndex)
   useEffect(() => {
     if (searchQuery === debouncedSearch) return;
     const timer = setTimeout(() => {
@@ -416,38 +614,112 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     return () => clearTimeout(timer);
   }, [searchQuery, debouncedSearch]);
 
-  // Fast O(1) lookup sets
+  // Fast O(1) lookup set for Favorites
   const favSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
-  // Extract categories and precompute counts
-  const { categoryList, categoryCounts } = useMemo(() => {
+  // Extract categories preserving Xtream liveCategoryOrder, JSON Portal natural order, custom Move order & exact Favorites count
+  const { categoryList, allRealOrderedGroups, categoryCounts } = useMemo(() => {
     const counts = new Map<string, number>();
-    counts.set('ALL', channels.length);
-    counts.set('FAVORITES', favoriteIds.length);
     counts.set('SEARCH', 0);
 
-    for (let i = 0; i < channels.length; i++) {
-      const g = (channels[i].group || 'General').trim() || 'General';
+    let publicCount = 0;
+    let favCount = 0;
+    for (let i = 0; i < orderedChannels.length; i++) {
+      const ch = orderedChannels[i];
+      const g = normalizeGroupName(ch.group);
       counts.set(g, (counts.get(g) || 0) + 1);
+      if (!ParentalService.isChannelLocked(ch, settings, unlockedCategories)) {
+        publicCount++;
+        if (favSet.has(ch.id)) {
+          favCount++;
+        }
+      }
+    }
+    counts.set('ALL', publicCount);
+    counts.set('FAVORITES', favCount);
+
+    const isReservedGroup = (k: string) => k === 'ALL' || k === 'FAVORITES' || k === 'SEARCH';
+    const seenGroups = new Set<string>();
+    const initialGroupOrder: string[] = [];
+
+    // 1. Authoritative Xtream provider liveCategoryOrder first
+    if (Array.isArray(playlists)) {
+      for (let i = 0; i < playlists.length; i++) {
+        const p = playlists[i];
+        if (p.type === 'xtream' && Array.isArray(p.liveCategoryOrder)) {
+          for (let j = 0; j < p.liveCategoryOrder.length; j++) {
+            const cat = (p.liveCategoryOrder[j] || '').trim();
+            if (cat && !isReservedGroup(cat) && counts.has(cat) && !seenGroups.has(cat)) {
+              seenGroups.add(cat);
+              initialGroupOrder.push(cat);
+            }
+          }
+        }
+      }
     }
 
-    const uniqueGroups = Array.from(counts.keys())
-      .filter((k) => k !== 'ALL' && k !== 'FAVORITES' && k !== 'SEARCH')
-      .filter((k) => {
-        if (settings?.parentalControlActive && settings?.hideLockedContent) {
-          return !isCategoryLocked(k);
+    // 2. Remaining groups in exact natural appearance order (JSON Portals / M3U)
+    counts.forEach((_count, groupKey) => {
+      if (!isReservedGroup(groupKey) && !seenGroups.has(groupKey)) {
+        seenGroups.add(groupKey);
+        initialGroupOrder.push(groupKey);
+      }
+    });
+
+    // 3. Apply persisted custom category order if configured
+    let mergedGroups: string[];
+    if (customCatOrder.length > 0) {
+      const placed = new Set<string>();
+      mergedGroups = [];
+      for (let i = 0; i < customCatOrder.length; i++) {
+        const cat = customCatOrder[i];
+        if (seenGroups.has(cat) && !placed.has(cat)) {
+          placed.add(cat);
+          mergedGroups.push(cat);
         }
-        return true;
-      });
+      }
+      for (let i = 0; i < initialGroupOrder.length; i++) {
+        const cat = initialGroupOrder[i];
+        if (!placed.has(cat)) {
+          placed.add(cat);
+          mergedGroups.push(cat);
+        }
+      }
+    } else {
+      mergedGroups = initialGroupOrder;
+    }
+
+    const visibleGroups = mergedGroups.filter((k) => {
+      if (settings?.parentalControlActive && settings?.hideLockedContent) {
+        return !isCategoryLocked(k);
+      }
+      return true;
+    });
 
     return {
-      categoryList: ['ALL', 'FAVORITES', 'SEARCH', ...uniqueGroups],
+      categoryList: ['ALL', 'FAVORITES', 'SEARCH', ...visibleGroups],
+      allRealOrderedGroups: mergedGroups,
       categoryCounts: counts,
     };
-  }, [channels, favoriteIds.length, settings?.parentalControlActive, settings?.hideLockedContent, isCategoryLocked]);
+  }, [
+    orderedChannels,
+    favSet,
+    playlists,
+    customCatOrder,
+    settings?.parentalControlActive,
+    settings?.hideLockedContent,
+    isCategoryLocked,
+  ]);
 
-  // Keep selectedGroup valid and keep groupIndex aligned when restoring category on mount
+  // Keep selectedGroup valid and reset to ALL if it is locked by Parental Controls
   useEffect(() => {
+    if (moveTarget?.kind === 'category') return;
+    if (selectedGroup !== 'ALL' && selectedGroup !== 'FAVORITES' && selectedGroup !== 'SEARCH' && isCategoryLocked(selectedGroup)) {
+      setSelectedGroup('ALL');
+      setGroupIndex(0);
+      setFocusedIndex(0);
+      return;
+    }
     const activeIdx = categoryList.indexOf(selectedGroup);
     if (activeIdx === -1) {
       setSelectedGroup('ALL');
@@ -457,13 +729,13 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       setGroupIndex(activeIdx);
       categoryItemRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
     }
-  }, [categoryList, selectedGroup]);
+  }, [categoryList, selectedGroup, moveTarget, isCategoryLocked]);
 
   // Filtered & sorted channel list
   const filteredChannels = useMemo(
     () =>
       filterAndSortChannelList({
-        channels,
+        channels: orderedChannels,
         selectedGroup,
         favSet,
         query: debouncedSearch,
@@ -471,126 +743,137 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         settings,
         unlocked: unlockedCategories,
       }),
-    [channels, selectedGroup, favSet, debouncedSearch, sortBy, settings, unlockedCategories]
+    [orderedChannels, selectedGroup, favSet, debouncedSearch, sortBy, settings, unlockedCategories]
   );
 
-  const focusedChannel = filteredChannels[focusedIndex] || channels[0] || currentChannel;
+  const focusedChannel = filteredChannels[focusedIndex] || orderedChannels[0] || currentChannel;
+  const previewChannel = activePlayingChannel || null;
+  const isPreviewChannelLocked = previewChannel ? isChannelLocked(previewChannel) : false;
+  const isPreviewRadio = Boolean(previewChannel && isRadioStreamChannel(previewChannel));
+  const latestPreviewContextRef = useRef({ playlists, settings });
+  latestPreviewContextRef.current = { playlists, settings };
 
-  // 300ms Debounced Preview Video Player Update (routes through DnsService proxy when headers/wrappers exist)
+  // Click-Only Stream Preview powered by PlaybackEngine (stable primitive deps so unrelated re-renders never restart playback)
   useEffect(() => {
-    if (!showLivePreview || !focusedChannel) return;
-
-    if (isCategoryLocked(focusedChannel.group)) {
-      if (previewVideoRef.current) {
-        previewVideoRef.current.removeAttribute('src');
-        previewVideoRef.current.load();
-      }
+    if (!showLivePreview || !previewChannel) {
+      destroyPreviewEngine();
+      setPreviewStatus('idle');
       return;
     }
 
-    const offlinePatterns = settings?.proxyTransport?.offlinePlaceholderPatterns || [
+    if (isPreviewChannelLocked) {
+      destroyPreviewEngine();
+      setPreviewStatus('idle');
+      return;
+    }
+
+    const { playlists: latestPlaylists, settings: latestSettings } = latestPreviewContextRef.current;
+    const offlinePatterns = latestSettings?.proxyTransport?.offlinePlaceholderPatterns || [
       'SINJALIMUNGON.ts',
       'offline.ts',
     ];
-    const lowerPreviewUrl = (focusedChannel.streamUrl || '').toLowerCase();
+    const lowerPreviewUrl = (previewChannel.streamUrl || '').toLowerCase();
     if (offlinePatterns.some((p) => p && lowerPreviewUrl.includes(p.toLowerCase()))) {
-      if (previewVideoRef.current) {
-        previewVideoRef.current.removeAttribute('src');
-        previewVideoRef.current.load();
-      }
+      destroyPreviewEngine();
+      setPreviewStatus('offline');
       return;
     }
 
+    if (!previewVideoRef.current || !previewChannel.streamUrl) {
+      destroyPreviewEngine();
+      setPreviewStatus('error');
+      return;
+    }
+
+    destroyPreviewEngine();
     let cancelled = false;
-    const timer = setTimeout(async () => {
-      if (!previewVideoRef.current || !focusedChannel.streamUrl) return;
-      const effectiveHeaders = JsonPortalService.resolveEffectiveChannelHeaders(
-        focusedChannel,
-        playlists
-      );
-      let targetUrl = focusedChannel.streamUrl;
-      try {
-        targetUrl = await DnsService.resolveStreamUrl(focusedChannel.streamUrl, effectiveHeaders);
-      } catch {
-        targetUrl = focusedChannel.streamUrl;
+    setPreviewStatus('loading');
+
+    const engine = new PlaybackEngine(
+      {
+        onStatusChange: (st) => {
+          if (!cancelled) {
+            setPreviewStatus(st);
+          }
+        },
+      },
+      {
+        playerEngine: latestSettings?.playerEngine || 'native',
+        bufferSizeSec: 20,
+        aggressiveBufferManagement: false,
+        maxRecoveryAttempts: 2,
+        proxyTransport: latestSettings?.proxyTransport,
       }
-      if (!cancelled && previewVideoRef.current) {
-        previewVideoRef.current.src = targetUrl;
-        previewVideoRef.current.play().catch(() => { });
-      }
-    }, 300);
+    );
+
+    engine.attachVideo(previewVideoRef.current);
+    previewEngineRef.current = engine;
+
+    const effectiveHeaders = JsonPortalService.resolveEffectiveChannelHeaders(
+      previewChannel,
+      latestPlaylists
+    );
+    const isAudioOnly = Boolean(
+      previewChannel.isAudioOnly ||
+        JsonPortalService.isLikelyAudioStreamUrl(
+          previewChannel.streamUrl,
+          previewChannel.group,
+          previewChannel.name
+        )
+    );
+
+    void engine.loadStream(previewChannel.streamUrl, undefined, effectiveHeaders, {
+      isAudioOnly,
+    });
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      if (previewEngineRef.current === engine) {
+        previewEngineRef.current = null;
+      }
+      engine.destroy();
+      releasePreviewDecoder(previewVideoRef.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    focusedChannel?.id,
-    focusedChannel?.streamUrl,
-    focusedChannel?.group,
-    playlists,
-    settings?.proxyTransport,
+    previewChannel?.id,
+    previewChannel?.streamUrl,
+    previewChannel?.isAudioOnly,
     showLivePreview,
-    isCategoryLocked,
+    isPreviewChannelLocked,
+    destroyPreviewEngine,
   ]);
 
-  // EPG Program Schedule for focusedChannel (Today)
+  // Pre-index genuine EPG programs by channelId once (sorted chronologically) so cursor movement is O(1)
+  const programsByChannelId = useMemo(() => {
+    const map = new Map<string, Program[]>();
+    for (let i = 0; i < programs.length; i++) {
+      const p = programs[i];
+      if (!isGenuineEpgProgram(p)) continue;
+      const bucket = map.get(p.channelId);
+      if (bucket) {
+        bucket.push(p);
+      } else {
+        map.set(p.channelId, [p]);
+      }
+    }
+    map.forEach((bucket) => {
+      if (bucket.length > 1) {
+        bucket.sort((a, b) => a.start - b.start);
+      }
+    });
+    return map;
+  }, [programs]);
+
+  // Genuine Today EPG Program Schedule for focusedChannel (zero synthetic fallback slots)
   const daySchedule = useMemo(() => {
     if (!focusedChannel) return [];
-
-    const now = new Date();
-    const targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const startOfDay = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 0, 0, 0).getTime();
-    const endOfDay = startOfDay + 86400000;
-
-    const matching = programs
-      .filter((p) => p.channelId === focusedChannel.id && p.end > startOfDay && p.start < endOfDay)
-      .sort((a, b) => a.start - b.start);
-
-    if (matching.length > 0) {
-      return matching.map((p) => {
-        const isLive = p.start <= Date.now() && p.end > Date.now();
-        const startStr = formatTime(p.start, { hour: '2-digit', minute: '2-digit' });
-        const endStr = formatTime(p.end, { hour: '2-digit', minute: '2-digit' });
-        return {
-          id: p.id,
-          title: p.title,
-          description: p.description,
-          startStr,
-          endStr,
-          isLive,
-        };
-      });
-    }
-
-    // Deterministic synthetic fallback slots matching Smarters screenshot layout
-    const slots = [
-      { startH: 6, startM: 0, endH: 8, endM: 30, title: t('live.synNewsTitle'), desc: t('live.synNewsDesc') },
-      { startH: 8, startM: 30, endH: 11, endM: 0, title: t('live.synBroadcastTitle'), desc: t('live.synBroadcastDesc') },
-      { startH: 11, startM: 0, endH: 13, endM: 30, title: t('live.synSportsTitle'), desc: t('live.synSportsDesc') },
-      { startH: 13, startM: 30, endH: 16, endM: 0, title: t('live.synBroadcastTitle'), desc: t('live.synBroadcastDesc') },
-      { startH: 16, startM: 0, endH: 18, endM: 30, title: t('live.synDocsTitle'), desc: t('live.synDocsDesc') },
-      { startH: 18, startM: 30, endH: 20, endM: 30, title: t('live.synNewsTitle'), desc: t('live.synNewsDesc') },
-      { startH: 20, startM: 30, endH: 22, endM: 45, title: t('live.synCinemaTitle'), desc: t('live.synCinemaDesc') },
-      { startH: 22, startM: 45, endH: 24, endM: 0, title: t('live.synUpNext'), desc: t('live.synUpNextDesc') },
-    ];
-
-    const nowTime = Date.now();
-    return slots.map((slot, sIdx) => {
-      const slotStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), slot.startH, slot.startM).getTime();
-      const slotEnd = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), slot.endH, slot.endM).getTime();
-      const isLive = slotStart <= nowTime && slotEnd > nowTime;
-      const pad = (n: number) => n.toString().padStart(2, '0');
-      return {
-        id: `synth-${focusedChannel.id}-0-${sIdx}`,
-        title: `${focusedChannel.name}: ${slot.title}`,
-        description: slot.desc,
-        startStr: `${pad(slot.startH)}:${pad(slot.startM)}`,
-        endStr: `${pad(slot.endH === 24 ? 0 : slot.endH)}:${pad(slot.endM)}`,
-        isLive,
-      };
-    });
-  }, [focusedChannel, programs, t, formatTime]);
+    return buildTodaySchedule(
+      programsByChannelId.get(focusedChannel.id),
+      Date.now(),
+      formatTime
+    );
+  }, [focusedChannel, programsByChannelId, formatTime]);
 
   // Channel Technical Stream Specifications
   const focusedTech = useMemo(() => {
@@ -619,9 +902,15 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         dialTimeoutRef.current = setTimeout(() => {
           const num = parseInt(updated, 10);
           const finalMatch =
-            filteredChannels.find((c) => c.num === num) || channels.find((c) => c.num === num);
+            filteredChannels.find((c) => c.num === num) || orderedChannels.find((c) => c.num === num);
           if (finalMatch) {
-            tuneChannel(finalMatch);
+            if (isChannelLocked(finalMatch)) {
+              setPendingLockTarget(normalizeGroupName(finalMatch.group));
+              setPendingDialChannel(finalMatch);
+              setIsPinModalOpen(true);
+            } else {
+              tuneChannel(finalMatch);
+            }
           }
           setDialBuffer('');
         }, 1500);
@@ -629,21 +918,26 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         return updated;
       });
     },
-    [filteredChannels, channels, tuneChannel]
+    [filteredChannels, orderedChannels, tuneChannel, isChannelLocked]
   );
 
-  // Cycle Sort Handler (retains focus on the currently highlighted channel across sort changes)
+  // Cycle Sort Handler: 'default' -> 'name' -> 'quality' -> 'default'
   const triggerSortCycle = useCallback(() => {
+    if (moveTarget) return;
     const activeId = navStateRef.current.focusedChannel?.id;
     setSortBy((prev) => {
-      const next = prev === 'num' ? 'name' : prev === 'name' ? 'quality' : 'num';
-      const label = next === 'num' ? t('live.sortChannelNum') : next === 'name' ? t('live.sortNameAsc') : t('live.sortUhd4k');
-      setSortToast(t('live.sortedBy', { mode: label }));
-      clearTimeout(sortToastTimerRef.current);
-      sortToastTimerRef.current = setTimeout(() => setSortToast(null), 1800);
+      const next: ChannelSortMode =
+        prev === 'default' ? 'name' : prev === 'name' ? 'quality' : 'default';
+      const label =
+        next === 'default'
+          ? 'Playlist'
+          : next === 'name'
+          ? t('live.sortNameAsc')
+          : t('live.sortUhd4k');
+      showTransientToast(t('live.sortedBy', { mode: label }));
       if (activeId) {
         const reordered = filterAndSortChannelList({
-          channels: navStateRef.current.channels,
+          channels: navStateRef.current.orderedChannels,
           selectedGroup: navStateRef.current.selectedGroup,
           favSet,
           query: debouncedSearch,
@@ -658,7 +952,188 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       }
       return next;
     });
-  }, [t, favSet, debouncedSearch, settings, unlockedCategories]);
+  }, [moveTarget, t, showTransientToast, favSet, debouncedSearch, settings, unlockedCategories]);
+
+  // Category & Channel Move Reorder Helpers (Remote BLUE + OK + HTML5 Drag-and-Drop)
+  const commitCategoryReorder = useCallback(
+    (nextVisibleGroups: string[]) => {
+      const visibleSet = new Set(nextVisibleGroups);
+      const hiddenTail = allRealOrderedGroups.filter((g) => !visibleSet.has(g));
+      const fullNextOrder = [...nextVisibleGroups, ...hiddenTail];
+      setCustomCatOrder(fullNextOrder);
+      StorageService.saveCustomCategoryOrder(fullNextOrder);
+    },
+    [allRealOrderedGroups]
+  );
+
+  const stepActiveMove = useCallback(
+    (delta: -1 | 1) => {
+      const s = navStateRef.current;
+      if (!s.moveTarget) return;
+
+      if (s.moveTarget.kind === 'category') {
+        const curIdx = s.categoryList.indexOf(s.moveTarget.groupName);
+        const nextIdx = curIdx + delta;
+        if (curIdx < 3 || nextIdx < 3 || nextIdx >= s.categoryList.length) return;
+        const visibleReal = s.categoryList.slice(3);
+        const relCur = curIdx - 3;
+        const relNext = nextIdx - 3;
+        const swapped = [...visibleReal];
+        const tmp = swapped[relCur];
+        swapped[relCur] = swapped[relNext];
+        swapped[relNext] = tmp;
+        commitCategoryReorder(swapped);
+        setGroupIndex(nextIdx);
+        return;
+      }
+
+      if (s.moveTarget.kind === 'channel') {
+        const movingChannelId = s.moveTarget.channelId;
+        const curIdx = s.filteredChannels.findIndex((c) => c.id === movingChannelId);
+        const nextIdx = curIdx + delta;
+        if (curIdx < 0 || nextIdx < 0 || nextIdx >= s.filteredChannels.length) return;
+        const chA = s.filteredChannels[curIdx];
+        const chB = s.filteredChannels[nextIdx];
+        const posA = s.orderedChannels.findIndex((c) => c.id === chA.id);
+        const posB = s.orderedChannels.findIndex((c) => c.id === chB.id);
+        if (posA < 0 || posB < 0) return;
+
+        const nextChannels = [...s.orderedChannels];
+        nextChannels[posA] = chB;
+        nextChannels[posB] = chA;
+        setOrderedChannels(nextChannels);
+        setFocusedIndex(nextIdx);
+        onReorderChannels?.(nextChannels);
+      }
+    },
+    [commitCategoryReorder, onReorderChannels]
+  );
+
+  const toggleOrCommitMove = useCallback(() => {
+    const s = navStateRef.current;
+    if (s.moveTarget) {
+      if (s.moveTarget.kind === 'category') {
+        commitCategoryReorder(s.categoryList.slice(3));
+      } else {
+        onReorderChannels?.(s.orderedChannels);
+      }
+      setMoveTarget(null);
+      showTransientToast('Position saved', 1400);
+      return;
+    }
+
+    if (s.activePane === 'categories') {
+      if (s.groupIndex >= 3 && s.categoryList[s.groupIndex]) {
+        setMoveTarget({ kind: 'category', groupName: s.categoryList[s.groupIndex] });
+        showTransientToast('Use ▲ / ▼ to move category, press OK or Blue to lock', 2200);
+      } else {
+        showTransientToast('Pinned system tabs cannot be moved', 1600);
+      }
+      return;
+    }
+
+    // Channel Move mode (when in channels, preview, or epg with a valid channel & no active search filter)
+    if (s.debouncedSearch || s.selectedGroup === 'SEARCH') {
+      showTransientToast('Clear search filter before moving channels', 1800);
+      return;
+    }
+
+    const targetCh = s.filteredChannels[s.focusedIndex];
+    if (!targetCh) return;
+
+    if (s.sortBy !== 'default') {
+      const defaultFiltered = filterAndSortChannelList({
+        channels: s.orderedChannels,
+        selectedGroup: s.selectedGroup,
+        favSet,
+        query: '',
+        sortBy: 'default',
+        settings,
+        unlocked: unlockedCategories,
+      });
+      const newIdx = defaultFiltered.findIndex((c) => c.id === targetCh.id);
+      setSortBy('default');
+      if (newIdx >= 0) {
+        setFocusedIndex(newIdx);
+      }
+    }
+
+    setActivePane('channels');
+    setMoveTarget({ kind: 'channel', channelId: targetCh.id });
+    showTransientToast('Use ▲ / ▼ to move channel, press OK or Blue to lock', 2200);
+  }, [commitCategoryReorder, onReorderChannels, showTransientToast, favSet, settings, unlockedCategories]);
+
+  // HTML5 Drag-and-Drop handlers for Categories & Channels
+  const handleCategoryDrop = useCallback(
+    (targetGroup: string) => {
+      const drag = dragSourceRef.current;
+      dragSourceRef.current = null;
+      if (!drag || drag.kind !== 'category' || drag.groupName === targetGroup) return;
+      const visibleReal = categoryList.slice(3);
+      const fromIdx = visibleReal.indexOf(drag.groupName);
+      const toIdx = visibleReal.indexOf(targetGroup);
+      if (fromIdx < 0 || toIdx < 0) return;
+
+      const reordered = [...visibleReal];
+      const [moved] = reordered.splice(fromIdx, 1);
+      reordered.splice(toIdx, 0, moved);
+      commitCategoryReorder(reordered);
+      setGroupIndex(toIdx + 3);
+      setActivePane('categories');
+      showTransientToast('Position saved', 1400);
+    },
+    [categoryList, commitCategoryReorder, showTransientToast]
+  );
+
+  const handleChannelDrop = useCallback(
+    (targetChannelId: string) => {
+      const drag = dragSourceRef.current;
+      dragSourceRef.current = null;
+      if (!drag || drag.kind !== 'channel' || drag.channelId === targetChannelId) return;
+      if (debouncedSearch || selectedGroup === 'SEARCH') return;
+
+      const fromIdx = orderedChannels.findIndex((c) => c.id === drag.channelId);
+      const toIdx = orderedChannels.findIndex((c) => c.id === targetChannelId);
+      if (fromIdx < 0 || toIdx < 0) return;
+
+      const nextChannels = [...orderedChannels];
+      const [moved] = nextChannels.splice(fromIdx, 1);
+      nextChannels.splice(toIdx, 0, moved);
+
+      if (sortBy !== 'default') {
+        setSortBy('default');
+      }
+      setOrderedChannels(nextChannels);
+      onReorderChannels?.(nextChannels);
+
+      const nextFiltered = filterAndSortChannelList({
+        channels: nextChannels,
+        selectedGroup,
+        favSet,
+        query: '',
+        sortBy: 'default',
+        settings,
+        unlocked: unlockedCategories,
+      });
+      const nextFocusIdx = nextFiltered.findIndex((c) => c.id === drag.channelId);
+      if (nextFocusIdx >= 0) {
+        setFocusedIndex(nextFocusIdx);
+      }
+      setActivePane('channels');
+      showTransientToast('Position saved', 1400);
+    },
+    [
+      debouncedSearch,
+      selectedGroup,
+      orderedChannels,
+      sortBy,
+      onReorderChannels,
+      favSet,
+      settings,
+      unlockedCategories,
+      showTransientToast,
+    ]
+  );
 
   // Keep indices safely clamped whenever filtered datasets change
   useEffect(() => {
@@ -670,8 +1145,13 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   }, [filteredChannels.length]);
 
   useEffect(() => {
+    if (daySchedule.length === 0 && activePane === 'epg') {
+      setActivePane('channels');
+      setEpgIndex(0);
+      return;
+    }
     setEpgIndex((prev) => Math.min(prev, Math.max(0, daySchedule.length - 1)));
-  }, [daySchedule.length]);
+  }, [daySchedule.length, activePane]);
 
   // Live snapshot ref eliminates per-keypress unsubscribe/resubscribe listener churn
   const navStateRef = useRef({
@@ -679,47 +1159,63 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     selectedGroup,
     groupIndex,
     focusedIndex,
+    previewBtnIndex,
     epgIndex,
     categoryList,
     filteredChannels,
     dayScheduleLen: daySchedule.length,
     focusedChannel,
+    previewChannel,
     isCategoryLocked,
+    isChannelLocked,
     tuneChannel,
     isPinModalOpen,
     isSearchOpen,
     searchQuery,
+    debouncedSearch,
+    sortBy,
+    moveTarget,
     dialBuffer,
     handleNumberInput,
     triggerSortCycle,
+    toggleOrCommitMove,
+    stepActiveMove,
     onToggleFavorite,
     onBackToHome,
-    channels,
+    orderedChannels,
   });
   navStateRef.current = {
     activePane,
     selectedGroup,
     groupIndex,
     focusedIndex,
+    previewBtnIndex,
     epgIndex,
     categoryList,
     filteredChannels,
     dayScheduleLen: daySchedule.length,
     focusedChannel,
+    previewChannel,
     isCategoryLocked,
+    isChannelLocked,
     tuneChannel,
     isPinModalOpen,
     isSearchOpen,
     searchQuery,
+    debouncedSearch,
+    sortBy,
+    moveTarget,
     dialBuffer,
     handleNumberInput,
     triggerSortCycle,
+    toggleOrCommitMove,
+    stepActiveMove,
     onToggleFavorite,
     onBackToHome,
-    channels,
+    orderedChannels,
   };
 
-  // 4-Column Spatial Navigation Remote Key Listener (mounts once for zero-latency key handling)
+  // Spatial Navigation Remote Key Listener (mounts once for zero-latency key handling)
   useEffect(() => {
     const enterSelectedCategory = (cat: string, moveToChannels: boolean) => {
       const s = navStateRef.current;
@@ -774,9 +1270,44 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           setActivePane('categories');
           globalRemote.clearVisualFocus();
           event.stopDefaultNavigation?.();
+          event.stopPropagation?.();
           event.originalEvent?.stopPropagation?.();
         }
         return;
+      }
+
+      // Active Move mode intercepts UP/DOWN/ENTER/BLUE/BACK/LEFT/RIGHT cleanly
+      if (s.moveTarget) {
+        if (event.action === 'UP') {
+          globalRemote.clearVisualFocus();
+          s.stepActiveMove(-1);
+          event.stopDefaultNavigation?.();
+          event.stopPropagation?.();
+          event.originalEvent?.preventDefault?.();
+          return;
+        }
+        if (event.action === 'DOWN') {
+          globalRemote.clearVisualFocus();
+          s.stepActiveMove(1);
+          event.stopDefaultNavigation?.();
+          event.stopPropagation?.();
+          event.originalEvent?.preventDefault?.();
+          return;
+        }
+        if (event.action === 'BLUE' || event.action === 'ENTER' || event.action === 'BACK') {
+          globalRemote.clearVisualFocus();
+          s.toggleOrCommitMove();
+          event.stopDefaultNavigation?.();
+          event.stopPropagation?.();
+          event.originalEvent?.preventDefault?.();
+          event.originalEvent?.stopPropagation?.();
+          return;
+        }
+        if (event.action === 'LEFT' || event.action === 'RIGHT') {
+          event.stopDefaultNavigation?.();
+          event.stopPropagation?.();
+          return;
+        }
       }
 
       switch (event.action) {
@@ -788,7 +1319,13 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
 
         case 'LEFT':
           globalRemote.clearVisualFocus();
-          if (s.activePane === 'epg') {
+          if (s.activePane === 'preview') {
+            if (s.previewBtnIndex === 1) {
+              setPreviewBtnIndex(0);
+            } else {
+              setActivePane('channels');
+            }
+          } else if (s.activePane === 'epg') {
             setActivePane('channels');
           } else if (s.activePane === 'channels') {
             const activeCatIdx = s.categoryList.indexOf(s.selectedGroup);
@@ -810,7 +1347,12 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               setActivePane('channels');
             }
           } else if (s.activePane === 'channels') {
-            setActivePane('epg');
+            setPreviewBtnIndex(0);
+            setActivePane('preview');
+          } else if (s.activePane === 'preview') {
+            if (s.previewBtnIndex === 0) {
+              setPreviewBtnIndex(1);
+            }
           }
           event.stopDefaultNavigation?.();
           break;
@@ -824,7 +1366,11 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           } else if (s.activePane === 'channels') {
             setFocusedIndex((prev) => Math.max(0, prev - 1));
           } else if (s.activePane === 'epg') {
-            setEpgIndex((prev) => Math.max(0, prev - 1));
+            if (s.epgIndex === 0) {
+              setActivePane('preview');
+            } else {
+              setEpgIndex((prev) => Math.max(0, prev - 1));
+            }
           }
           break;
 
@@ -835,6 +1381,11 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             setGroupIndex((prev) => Math.min(Math.max(0, s.categoryList.length - 1), prev + 1));
           } else if (s.activePane === 'channels') {
             setFocusedIndex((prev) => Math.min(Math.max(0, s.filteredChannels.length - 1), prev + 1));
+          } else if (s.activePane === 'preview') {
+            if (s.dayScheduleLen > 0) {
+              setEpgIndex(0);
+              setActivePane('epg');
+            }
           } else if (s.activePane === 'epg') {
             setEpgIndex((prev) => Math.min(Math.max(0, s.dayScheduleLen - 1), prev + 1));
           }
@@ -862,7 +1413,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             const num = parseInt(s.dialBuffer, 10);
             const target =
               s.filteredChannels.find((c) => c.num === num) ||
-              s.channels.find((c) => c.num === num) ||
+              s.orderedChannels.find((c) => c.num === num) ||
               s.filteredChannels[s.focusedIndex];
             if (target) {
               s.tuneChannel(target);
@@ -880,6 +1431,15 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             const ch = s.filteredChannels[s.focusedIndex];
             if (ch) {
               s.tuneChannel(ch);
+            }
+          } else if (s.activePane === 'preview') {
+            if (s.previewBtnIndex === 0) {
+              setPreviewMuted((m) => !m);
+            } else {
+              const target = s.previewChannel || s.focusedChannel;
+              if (target) {
+                s.tuneChannel(target);
+              }
             }
           } else if (s.activePane === 'epg') {
             if (s.focusedChannel) {
@@ -907,7 +1467,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         }
 
         case 'YELLOW':
-          if (s.focusedChannel) {
+          if (s.focusedChannel && !s.isChannelLocked(s.focusedChannel)) {
             s.onToggleFavorite(s.focusedChannel.id);
           }
           event.stopDefaultNavigation?.();
@@ -916,7 +1476,8 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           break;
 
         case 'BLUE':
-          s.onBackToHome?.();
+          globalRemote.clearVisualFocus();
+          s.toggleOrCommitMove();
           event.stopDefaultNavigation?.();
           event.stopPropagation?.();
           event.originalEvent?.stopPropagation?.();
@@ -929,8 +1490,16 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             setActivePane('categories');
             globalRemote.clearVisualFocus();
             event.stopDefaultNavigation?.();
+            event.stopPropagation?.();
             event.originalEvent?.stopPropagation?.();
             return;
+          }
+          if (s.onBackToHome) {
+            s.onBackToHome();
+            event.stopDefaultNavigation?.();
+            event.stopPropagation?.();
+            event.originalEvent?.preventDefault?.();
+            event.originalEvent?.stopPropagation?.();
           }
           break;
 
@@ -954,6 +1523,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (moveTarget) return;
 
       if (e.key >= '0' && e.key <= '9') {
         e.preventDefault();
@@ -978,35 +1548,41 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [filteredChannels.length, handleNumberInput]);
+  }, [filteredChannels.length, handleNumberInput, moveTarget]);
 
   // Rem-synced proportional row height matching enlarged TV living-room scale (~105px at 1080p, 74px at 720p, ~210px at 4K)
   const itemHeight = Math.max(74, Math.min(240, Math.round(rootFs * 4.15)));
-  const isCurrentCategoryLocked = focusedChannel ? isCategoryLocked(focusedChannel.group) : false;
+  const isPreviewLocked = previewChannel ? isCategoryLocked(previewChannel.group) : false;
+  const canDragChannel = !debouncedSearch && selectedGroup !== 'SEARCH';
 
   return (
     <div className="flex-1 flex overflow-hidden bg-[#0a0d14] select-none text-white font-sans">
       {/* =========================================================================
-          COLUMN 1: Categories Sidebar (22% width, cursor-aware active styling)
+          COLUMN 1: Categories Sidebar (cursor-aware active styling & Move reorder)
           ========================================================================= */}
       <div
         data-tv-pane="categories"
-        className={`w-[28%] min-w-[18rem] max-w-[27rem] shrink-0 bg-[#0e111a] flex flex-col overflow-hidden transition-colors border-r ${activePane === 'categories' ? 'border-r-2 border-[var(--tv-accent)]/70' : 'border-white/10'
-          }`}
+        className={`w-[28%] min-w-[18rem] max-w-[27rem] shrink-0 bg-[#0e111a] flex flex-col overflow-hidden transition-colors border-r ${
+          activePane === 'categories'
+            ? 'border-r-2 border-[var(--tv-accent)]/70'
+            : 'border-white/10'
+        }`}
       >
         {/* Top Active Category Header Pill */}
         <div
-          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${activePane === 'categories'
-            ? 'bg-purple-600/20 border-[var(--tv-accent)]/50'
-            : 'border-white/10'
-            }`}
+          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${
+            activePane === 'categories'
+              ? 'bg-purple-600/20 border-[var(--tv-accent)]/50'
+              : 'border-white/10'
+          }`}
         >
           <div className="flex items-center space-x-2.5 truncate min-w-0">
             <div
-              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${activePane === 'categories'
-                ? 'bg-[var(--tv-accent)] text-black border-white'
-                : 'bg-[#181d2a] border-white/10 text-purple-400'
-                }`}
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                activePane === 'categories'
+                  ? 'bg-[var(--tv-accent)] text-black border-white'
+                  : 'bg-[#181d2a] border-white/10 text-purple-400'
+              }`}
             >
               <LayoutGrid className="w-4 h-4" />
             </div>
@@ -1014,18 +1590,18 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               {selectedGroup === 'ALL'
                 ? t('live.allChannels')
                 : selectedGroup === 'FAVORITES'
-                  ? t('live.favorites')
-                  : selectedGroup === 'SEARCH'
-                    ? t('common.search')
-                    : selectedGroup}
+                ? t('live.favorites')
+                : selectedGroup === 'SEARCH'
+                ? t('common.search')
+                : selectedGroup}
             </span>
           </div>
           <span className="text-xs sm:text-sm px-2.5 py-0.5 rounded-md bg-white/10 text-zinc-200 font-mono font-bold shrink-0">
-            {formatNumber(categoryCounts.get(selectedGroup) || filteredChannels.length)}
+            {formatNumber(categoryCounts.get(selectedGroup) ?? filteredChannels.length)}
           </span>
         </div>
 
-        {/* Inline Search Input Bar (Shown when search is open or query is non-empty) */}
+        {/* Inline Search Input Bar */}
         {(isSearchOpen || searchQuery) && (
           <div className="p-2.5 bg-[#121622] border-b border-white/10 shrink-0">
             <div className="relative flex items-center">
@@ -1065,18 +1641,44 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           {categoryList.map((cat, idx) => {
             const isSelected = selectedGroup === cat;
             const isFocused = activePane === 'categories' && groupIndex === idx;
+            const isMovingRow = moveTarget?.kind === 'category' && moveTarget.groupName === cat;
             const locked = isCategoryLocked(cat);
             const count = categoryCounts.get(cat) ?? 0;
+            const canDragCat = idx >= 3;
 
             return (
               <button
                 key={cat}
                 type="button"
+                draggable={canDragCat}
+                onDragStart={(e) => {
+                  if (!canDragCat) return;
+                  dragSourceRef.current = { kind: 'category', groupName: cat };
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragOver={(e) => {
+                  if (canDragCat && dragSourceRef.current?.kind === 'category') {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                  }
+                }}
+                onDrop={(e) => {
+                  if (!canDragCat) return;
+                  e.preventDefault();
+                  handleCategoryDrop(cat);
+                }}
+                onDragEnd={() => {
+                  dragSourceRef.current = null;
+                }}
                 ref={(el) => {
                   categoryItemRefs.current[idx] = el;
                 }}
                 onClick={() => {
                   globalRemote.clearVisualFocus();
+                  if (moveTarget) {
+                    toggleOrCommitMove();
+                    return;
+                  }
                   if (cat === 'SEARCH') {
                     setGroupIndex(idx);
                     setActivePane('categories');
@@ -1097,62 +1699,87 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                   setActivePane('channels');
                 }}
                 style={{
-                  background: isFocused
+                  background: isMovingRow
+                    ? 'linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)'
+                    : isFocused
                     ? isSelected
                       ? 'linear-gradient(90deg, #7c3aed 0%, #ec4899 100%)'
                       : 'var(--tv-accent)'
                     : isSelected
-                      ? 'linear-gradient(90deg, #6d28d9 0%, #db2777 100%)'
-                      : undefined,
-                  boxShadow: isFocused
+                    ? 'linear-gradient(90deg, #6d28d9 0%, #db2777 100%)'
+                    : undefined,
+                  boxShadow: isMovingRow
+                    ? '0 0 0 3px #38bdf8, 0 0 16px rgba(56, 189, 248, 0.55)'
+                    : isFocused
                     ? '0 0 0 3px #ffffff, 0 0 14px var(--tv-accent-glow)'
                     : undefined,
                 }}
-                className={`w-full min-h-[3.35rem] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between transition-colors duration-75 cursor-pointer border relative ${isFocused
-                  ? isSelected
-                    ? 'border-white text-white font-black z-10'
-                    : 'border-white text-black font-black z-10'
-                  : isSelected
+                className={`w-full min-h-[3.35rem] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between transition-colors duration-75 cursor-pointer border relative ${
+                  isMovingRow
+                    ? 'border-sky-200 text-black font-black z-20 ring-2 ring-sky-300'
+                    : isFocused
+                    ? isSelected
+                      ? 'border-white text-white font-black z-10'
+                      : 'border-white text-black font-black z-10'
+                    : isSelected
                     ? 'border-transparent text-white font-black shadow-md'
                     : 'bg-[#171b26] border-white/10 text-zinc-200 hover:border-white/30 hover:text-white'
-                  }`}
+                }`}
               >
                 <div className="flex items-center space-x-2.5 truncate min-w-0 pr-1.5 flex-1">
-                  {isFocused && (
-                    <ChevronRight
-                      className={`w-4 h-4 shrink-0 ${isSelected ? 'text-white' : 'text-black'}`}
-                    />
+                  {getCategoryIcon(
+                    cat,
+                    isMovingRow
+                      ? false
+                      : isSelected && !isFocused
+                      ? true
+                      : isFocused && !isSelected
+                      ? false
+                      : isSelected
                   )}
-                  {getCategoryIcon(cat, isSelected && !isFocused ? true : isFocused && !isSelected ? false : isSelected)}
                   {locked && (
                     <Lock
-                      className={`w-4 h-4 shrink-0 ${isFocused && !isSelected ? 'text-black' : 'text-amber-400'
-                        }`}
+                      className={`w-4 h-4 shrink-0 ${
+                        isMovingRow || (isFocused && !isSelected) ? 'text-black' : 'text-amber-400'
+                      }`}
                     />
                   )}
                   <span className="truncate min-w-0 text-sm sm:text-base font-bold">
-                    {cat === 'ALL' ? t('live.allChannels') : cat === 'FAVORITES' ? t('live.favorites') : cat === 'SEARCH' ? t('common.search') : cat}
+                    {cat === 'ALL'
+                      ? t('live.allChannels')
+                      : cat === 'FAVORITES'
+                      ? t('live.favorites')
+                      : cat === 'SEARCH'
+                      ? t('common.search')
+                      : cat}
                   </span>
                 </div>
                 <div className="flex items-center space-x-1.5 shrink-0">
+                  {isMovingRow && (
+                    <span className="text-xs px-2 py-0.5 rounded bg-black/80 text-sky-300 font-black">
+                      ↕ Moving
+                    </span>
+                  )}
                   {locked && (
                     <span
-                      className={`text-xs px-1.5 py-0.5 rounded font-black ${isFocused && !isSelected
-                        ? 'bg-black/20 text-black'
-                        : 'bg-amber-500/25 text-amber-300'
-                        }`}
+                      className={`text-xs px-1.5 py-0.5 rounded font-black ${
+                        isMovingRow || (isFocused && !isSelected)
+                          ? 'bg-black/20 text-black'
+                          : 'bg-amber-500/25 text-amber-300'
+                      }`}
                     >
                       PIN
                     </span>
                   )}
                   {cat !== 'SEARCH' && (
                     <span
-                      className={`text-xs sm:text-sm px-2 py-0.5 rounded font-mono font-bold ${isFocused && !isSelected
-                        ? 'bg-black/20 text-black'
-                        : isSelected
+                      className={`text-xs sm:text-sm px-2 py-0.5 rounded font-mono font-bold ${
+                        isMovingRow || (isFocused && !isSelected)
+                          ? 'bg-black/20 text-black'
+                          : isSelected
                           ? 'bg-black/30 text-white'
                           : 'bg-black/40 text-zinc-300'
-                        }`}
+                      }`}
                     >
                       {formatNumber(count)}
                     </span>
@@ -1172,8 +1799,8 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               className="w-full py-2.5 px-3.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-sm font-bold text-zinc-200 hover:text-white flex items-center justify-between gap-2"
             >
               <span className="truncate">← {t('common.backToHome')}</span>
-              <span className="text-xs font-mono px-2 py-0.5 rounded bg-black/40 text-purple-300 shrink-0">
-                BLUE
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-black/40 text-zinc-300 shrink-0">
+                BACK
               </span>
             </button>
           </div>
@@ -1185,22 +1812,30 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           ========================================================================= */}
       <div
         data-tv-pane="channels"
-        className={`w-[32%] min-w-[22rem] max-w-[27rem] shrink-0 bg-[#0c0f17] flex flex-col overflow-hidden transition-colors border-r ${activePane === 'channels' ? 'border-r-2 border-amber-400/70' : 'border-white/10'
-          }`}
+        className={`w-[32%] min-w-[22rem] max-w-[27rem] shrink-0 bg-[#0c0f17] flex flex-col overflow-hidden transition-colors border-r ${
+          activePane === 'channels' ? 'border-r-2 border-amber-400/70' : 'border-white/10'
+        }`}
       >
         {/* Header Bar */}
         <div
-          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${activePane === 'channels'
-            ? 'bg-amber-500/15 border-amber-400/50'
-            : 'border-white/10'
-            }`}
+          className={`px-3.5 py-3 border-b shrink-0 flex items-center justify-between gap-2 transition-colors ${
+            activePane === 'channels'
+              ? 'bg-amber-500/15 border-amber-400/50'
+              : 'border-white/10'
+          }`}
         >
           <div className="flex items-center space-x-2.5 truncate min-w-0">
             {activePane === 'channels' && (
               <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" />
             )}
             <span className="font-extrabold text-sm sm:text-base text-white truncate">
-              {selectedGroup === 'ALL' ? t('live.allChannels') : selectedGroup === 'FAVORITES' ? t('live.favorites') : selectedGroup === 'SEARCH' ? t('common.search') : selectedGroup}
+              {selectedGroup === 'ALL'
+                ? t('live.allChannels')
+                : selectedGroup === 'FAVORITES'
+                ? t('live.favorites')
+                : selectedGroup === 'SEARCH'
+                ? t('common.search')
+                : selectedGroup}
             </span>
             <span className="text-xs sm:text-sm px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono font-bold shrink-0">
               {formatNumber(filteredChannels.length)}
@@ -1232,10 +1867,12 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               getItemKey={(ch) => ch.id}
               renderItem={(ch, idx, isIndexMatch) => {
                 const isFav = favSet.has(ch.id);
-                const isCurrent = ch.id === currentChannel.id;
+                const isPlayingNow = previewChannel ? ch.id === previewChannel.id : false;
                 const isLocked = isCategoryLocked(ch.group);
                 const isFocused = isIndexMatch && activePane === 'channels';
                 const isParked = isIndexMatch && activePane !== 'channels';
+                const isMovingChannel =
+                  moveTarget?.kind === 'channel' && moveTarget.channelId === ch.id;
 
                 return (
                   <div
@@ -1244,44 +1881,74 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                     className="px-2 py-1 box-border w-full"
                   >
                     <div
+                      draggable={canDragChannel}
+                      onDragStart={(e) => {
+                        if (!canDragChannel) return;
+                        dragSourceRef.current = { kind: 'channel', channelId: ch.id };
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragOver={(e) => {
+                        if (canDragChannel && dragSourceRef.current?.kind === 'channel') {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (!canDragChannel) return;
+                        e.preventDefault();
+                        handleChannelDrop(ch.id);
+                      }}
+                      onDragEnd={() => {
+                        dragSourceRef.current = null;
+                      }}
                       onClick={() => {
                         globalRemote.clearVisualFocus();
+                        if (moveTarget) {
+                          toggleOrCommitMove();
+                          return;
+                        }
                         setFocusedIndex(idx);
                         setActivePane('channels');
                         tuneChannel(ch);
                       }}
                       style={{
-                        background: isFocused
+                        background: isMovingChannel
+                          ? 'linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)'
+                          : isFocused
                           ? 'linear-gradient(90deg, #f59e0b 0%, #fb923c 100%)'
                           : undefined,
-                        boxShadow: isFocused
+                        boxShadow: isMovingChannel
+                          ? '0 0 0 2px #38bdf8, 0 4px 16px rgba(56, 189, 248, 0.45)'
+                          : isFocused
                           ? '0 0 0 2px #ffffff, 0 4px 14px rgba(245, 158, 11, 0.35)'
                           : undefined,
                       }}
-                      className={`w-full h-full rounded-xl px-3.5 flex items-center justify-between cursor-pointer border select-none transition-none min-w-0 ${isFocused
-                        ? 'border-white text-black font-black shadow-lg'
-                        : isParked
+                      className={`w-full h-full rounded-xl px-3.5 flex items-center justify-between cursor-pointer border select-none transition-none min-w-0 ${
+                        isMovingChannel
+                          ? 'border-sky-200 text-black font-black ring-2 ring-sky-300'
+                          : isFocused
+                          ? 'border-white text-black font-black shadow-lg'
+                          : isParked
                           ? 'bg-amber-500/15 border-2 border-amber-400/75 text-white'
-                          : isCurrent
-                            ? 'bg-amber-500/10 border-amber-500/40 text-white'
-                            : 'bg-[#151924] border-white/10 text-zinc-200 hover:border-white/25 hover:bg-[#1c2232]'
-                        }`}
+                          : isPlayingNow
+                          ? 'bg-amber-500/10 border-amber-500/40 text-white'
+                          : 'bg-[#151924] border-white/10 text-zinc-200 hover:border-white/25 hover:bg-[#1c2232]'
+                      }`}
                     >
-                      {/* Left: Cursor Arrow + Number + Logo + Name */}
+                      {/* Left: Number + Logo + Name */}
                       <div className="flex items-center space-x-2.5 min-w-0 flex-1 pr-2">
-                        {isFocused && (
-                          <ChevronRight className="w-4 h-4 text-black shrink-0" />
-                        )}
                         <span
-                          className={`w-10 font-mono text-sm sm:text-base font-black text-right shrink-0 ${isFocused ? 'text-black' : 'text-amber-400'
-                            }`}
+                          className={`w-10 font-mono text-sm sm:text-base font-black text-right shrink-0 ${
+                            isMovingChannel || isFocused ? 'text-black' : 'text-amber-400'
+                          }`}
                         >
                           {ch.num || idx + 1}
                         </span>
                         <ChannelLogo channelName={ch.name} logoUrl={ch.logo} size="md" />
                         <span
-                          className={`truncate min-w-0 text-sm sm:text-base font-bold flex-1 ${isFocused ? 'text-black font-black' : 'text-white'
-                            }`}
+                          className={`truncate min-w-0 text-sm sm:text-base font-bold flex-1 ${
+                            isMovingChannel || isFocused ? 'text-black font-black' : 'text-white'
+                          }`}
                         >
                           {ch.name}
                         </span>
@@ -1289,27 +1956,41 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
 
                       {/* Right: Badges & Favorite Toggle */}
                       <div className="flex items-center space-x-1.5 shrink-0">
+                        {isMovingChannel && (
+                          <span className="text-xs px-2 py-0.5 rounded bg-black/85 text-sky-300 font-black">
+                            ↕ Moving
+                          </span>
+                        )}
                         {isLocked && (
                           <span
-                            className={`flex items-center space-x-1 text-xs px-1.5 py-0.5 rounded font-black ${isFocused ? 'bg-black/20 text-black' : 'bg-amber-500/20 text-amber-300'
-                              }`}
+                            className={`flex items-center space-x-1 text-xs px-1.5 py-0.5 rounded font-black ${
+                              isMovingChannel || isFocused
+                                ? 'bg-black/20 text-black'
+                                : 'bg-amber-500/20 text-amber-300'
+                            }`}
                           >
                             <Lock className="w-3 h-3" />
-                            <span>{t('common.lock')}</span>
+                            <span>{t('common.pinRequired')}</span>
                           </span>
                         )}
                         {ch.resolution === '4K' && (
                           <span
-                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${isFocused ? 'bg-black text-amber-300' : 'bg-purple-600/30 text-purple-300 border border-purple-500/40'
-                              }`}
+                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
+                              isMovingChannel || isFocused
+                                ? 'bg-black text-amber-300'
+                                : 'bg-purple-600/30 text-purple-300 border border-purple-500/40'
+                            }`}
                           >
                             {t('common.uhd4k')}
                           </span>
                         )}
                         {ch.catchupDays && ch.catchupDays > 0 ? (
                           <span
-                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${isFocused ? 'bg-black text-rose-300' : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                              }`}
+                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
+                              isMovingChannel || isFocused
+                                ? 'bg-black text-rose-300'
+                                : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                            }`}
                           >
                             {t('common.rec')}
                           </span>
@@ -1324,14 +2005,15 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                           title="Toggle Favorite (Yellow)"
                         >
                           <Heart
-                            className={`w-4 h-4 ${isFav
-                              ? isFocused
-                                ? 'fill-black text-black'
-                                : 'fill-rose-500 text-rose-500'
-                              : isFocused
+                            className={`w-4 h-4 ${
+                              isFav
+                                ? isMovingChannel || isFocused
+                                  ? 'fill-black text-black'
+                                  : 'fill-rose-500 text-rose-500'
+                                : isMovingChannel || isFocused
                                 ? 'text-black/60 hover:text-black'
                                 : 'text-zinc-500 hover:text-zinc-300'
-                              }`}
+                            }`}
                           />
                         </button>
                       </div>
@@ -1345,23 +2027,41 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       </div>
 
       {/* =========================================================================
-          COLUMN 3: Live Preview & EPG Schedule (flex-1 main right pane, #0b0e16)
+          COLUMN 3: Stream Preview & EPG Schedule (flex-1 main right pane, #0b0e16)
           ========================================================================= */}
       <div
         data-tv-pane="content"
         className="flex-1 bg-[#0b0e16] p-3.5 flex flex-col min-w-[20rem] overflow-hidden"
       >
-        {/* Top 4 Color-Key Legend Bar Matching TV Remote (flex-wrap prevents long-locale overflow) */}
+        {/* Top 4 Color-Key Legend Bar Matching TV Remote */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10 shrink-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {unlockedCategories.size > 0 && onRelockGroups && (
+              <button
+                type="button"
+                onClick={() => {
+                  onRelockGroups();
+                  setUnlockedCategories(new Set());
+                  showTransientToast(t('live.relockedToast'));
+                }}
+                aria-label={t('live.relockNow')}
+                className="tv-focusable flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-rose-500/15 border border-rose-400/40 hover:bg-rose-500/25 text-xs sm:text-sm font-bold text-rose-200 transition-colors cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('live.relockNow')}</span>
+              </button>
+            )}
             {/* Red: Sort */}
             <button
               type="button"
               onClick={triggerSortCycle}
-              className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#161a26] border border-white/10 hover:border-white/30 text-xs sm:text-sm font-bold text-zinc-200 transition-all cursor-pointer"
+              className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#161a26] border border-white/10 hover:border-white/30 text-xs sm:text-sm font-bold text-zinc-200 transition-colors cursor-pointer"
             >
               <span className="w-3 h-3 rounded-full bg-rose-500 shrink-0" />
-              <span className="truncate">{t('live.sortKey')}: {sortBy === 'num' ? '#' : sortBy === 'name' ? 'A–Z' : t('common.uhd4k')}</span>
+              <span className="truncate">
+                {t('live.sortKey')}:{' '}
+                {sortBy === 'default' ? 'Playlist' : sortBy === 'name' ? 'A–Z' : t('common.uhd4k')}
+              </span>
             </button>
 
             {/* Green: Category */}
@@ -1373,10 +2073,11 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 if (activeCatIdx >= 0) setGroupIndex(activeCatIdx);
                 setActivePane('categories');
               }}
-              className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border text-xs sm:text-sm font-bold transition-all cursor-pointer ${activePane === 'categories'
-                ? 'bg-emerald-500/20 border-emerald-400 text-white'
-                : 'bg-[#161a26] border-white/10 hover:border-white/30 text-zinc-200'
-                }`}
+              className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                activePane === 'categories'
+                  ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                  : 'bg-[#161a26] border-white/10 hover:border-white/30 text-zinc-200'
+              }`}
             >
               <span className="w-3 h-3 rounded-full bg-emerald-400 shrink-0" />
               <span className="truncate">{t('live.categoryKey')}</span>
@@ -1388,197 +2089,316 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               onClick={() => {
                 if (focusedChannel) onToggleFavorite(focusedChannel.id);
               }}
-              className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#161a26] border border-white/10 hover:border-white/30 text-xs sm:text-sm font-bold text-zinc-200 transition-all cursor-pointer"
+              className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#161a26] border border-white/10 hover:border-white/30 text-xs sm:text-sm font-bold text-zinc-200 transition-colors cursor-pointer"
             >
               <span className="w-3 h-3 rounded-full bg-amber-400 shrink-0" />
               <span className="truncate">{t('live.favoritesKey')}</span>
             </button>
 
-            {/* Blue: Menu */}
+            {/* Blue: Move (Reorder Categories & Channels) */}
             <button
               type="button"
-              onClick={onBackToHome}
-              className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#161a26] border border-white/10 hover:border-white/30 text-xs sm:text-sm font-bold text-zinc-200 transition-all cursor-pointer"
+              onClick={() => {
+                globalRemote.clearVisualFocus();
+                toggleOrCommitMove();
+              }}
+              className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                moveTarget
+                  ? 'bg-sky-500/25 border-sky-400 text-sky-100 ring-1 ring-sky-400'
+                  : 'bg-[#161a26] border-white/10 hover:border-white/30 text-zinc-200'
+              }`}
             >
               <span className="w-3 h-3 rounded-full bg-sky-400 shrink-0" />
-              <span className="truncate">{t('common.menu')}</span>
+              <span className="truncate">{moveTarget ? 'Save Position' : 'Move'}</span>
             </button>
           </div>
 
-          {/* Sort Toast Indicator */}
+          {/* Sort / Move Toast Indicator */}
           {sortToast && (
-            <div className="px-3 py-1 rounded-full bg-purple-600/40 border border-purple-400/50 text-xs font-mono font-bold text-purple-100 animate-pulse shrink-0">
+            <div
+              role="status"
+              aria-live="polite"
+              className="px-3 py-1 rounded-full bg-purple-600/40 border border-purple-400/50 text-xs font-mono font-bold text-purple-100 shrink-0"
+            >
               {sortToast}
             </div>
           )}
         </div>
 
-        {/* 16:9 Live Preview Player */}
-        <div className="relative aspect-video w-full max-h-[12.75rem] rounded-xl overflow-hidden bg-black border border-white/10 shadow-xl group shrink-0 mt-2.5">
-          {isCurrentCategoryLocked ? (
+        {/* 16:9 Stream Preview Box (Plays ONLY explicitly selected/playing channel; Mute & Expand reachable via arrows) */}
+        <div
+          data-tv-pane="preview"
+          className={`relative aspect-video w-full max-h-[12.75rem] rounded-xl overflow-hidden bg-black border shadow-xl shrink-0 mt-2.5 ${
+            activePane === 'preview' ? 'border-[var(--tv-accent)]' : 'border-white/10'
+          }`}
+        >
+          {/* Underlying <video> surface kept mounted for deterministic ref cleanup */}
+          <video
+            ref={previewVideoRef}
+            muted={previewMuted}
+            playsInline
+            autoPlay
+            className={`w-full h-full object-cover ${
+              showLivePreview && previewChannel && !isPreviewLocked ? 'block' : 'hidden'
+            }`}
+          />
+
+          {previewChannel && isPreviewLocked ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-4 bg-[#10131e] text-center">
               <Lock className="w-10 h-10 text-amber-400 mb-2" />
               <h4 className="text-base font-black text-white">{t('live.protectedStream')}</h4>
-              <p className="text-sm text-zinc-400 mt-1 max-w-xs">
-                {t('pin.lockedChannelDesc')}
-              </p>
+              <p className="text-sm text-zinc-400 mt-1 max-w-xs">{t('pin.lockedChannelDesc')}</p>
               <button
                 type="button"
                 onClick={() => {
-                  if (focusedChannel) {
-                    setPendingLockTarget(focusedChannel.group);
-                    setIsPinModalOpen(true);
-                  }
+                  setPendingLockTarget(previewChannel.group);
+                  setIsPinModalOpen(true);
                 }}
                 className="mt-3 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-black text-sm"
               >
                 {t('live.unlockPrompt')}
               </button>
             </div>
+          ) : !showLivePreview || !previewChannel ? (
+            <div
+              onClick={() => {
+                if (focusedChannel) tuneChannel(focusedChannel);
+              }}
+              className="absolute inset-0 flex flex-col items-center justify-center p-4 bg-[#0d111b] text-center cursor-pointer"
+            >
+              <Radio className="w-8 h-8 text-zinc-500 mb-2 stroke-[1.6]" />
+              <span className="text-sm font-extrabold text-zinc-200 tracking-tight">
+                Stream Preview
+              </span>
+              <span className="text-xs text-zinc-400 mt-1">
+                Select a channel to start watching
+              </span>
+            </div>
           ) : (
             <>
-              <video
-                ref={previewVideoRef}
-                muted={previewMuted}
-                playsInline
-                autoPlay
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-md bg-black/70 text-xs font-black uppercase text-rose-400 flex items-center space-x-1.5 shadow-md border border-white/10">
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                <span>{t('common.live')}</span>
+              {isPreviewRadio && (
+                <div className="absolute inset-0 pointer-events-none">
+                  <RadioStageView
+                    channel={previewChannel}
+                    styleId={settings?.radioInterface || 'vinyl_studio'}
+                    visualizerActive={settings?.radioVisualizerActive !== false}
+                    isPlaying={previewStatus === 'playing'}
+                    status={previewStatus}
+                    variant="preview"
+                  />
+                </div>
+              )}
+              <div className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-md bg-black/75 text-xs font-bold text-zinc-200 border border-white/12 pointer-events-none truncate max-w-[60%]">
+                Stream Preview · {previewChannel.name}
               </div>
-
-              {/* Preview Controls Overlay */}
-              <div className="absolute top-2.5 right-2.5 z-10 flex items-center space-x-2 opacity-85 group-hover:opacity-100 transition-opacity">
-                <button
-                  type="button"
-                  onClick={() => setPreviewMuted(!previewMuted)}
-                  className="p-2 rounded-lg bg-black/70 hover:bg-black/95 text-white border border-white/15"
-                  title={previewMuted ? t('live.unmute') : t('live.mute')}
-                >
-                  {previewMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => tuneChannel(focusedChannel)}
-                  className="p-2 rounded-lg bg-black/70 hover:bg-black/95 text-white border border-white/15"
-                  title={t('live.fullscreen')}
-                >
-                  <Maximize2 className="w-4 h-4" />
-                </button>
-              </div>
-
+              {(previewStatus === 'loading' || previewStatus === 'buffering') && (
+                <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-md bg-black/80 border border-white/12 text-xs font-semibold text-zinc-200 flex items-center space-x-2 pointer-events-none">
+                  <span
+                    className="w-3 h-3 rounded-full border-2 animate-spin shrink-0"
+                    style={{
+                      borderColor: 'rgba(255, 255, 255, 0.22)',
+                      borderTopColor: 'var(--tv-accent)',
+                    }}
+                  />
+                  <span>Connecting…</span>
+                </div>
+              )}
+              {(previewStatus === 'offline' || previewStatus === 'error') && (
+                <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-md bg-black/85 border border-rose-400/35 text-xs font-semibold text-rose-200 pointer-events-none">
+                  Stream unavailable
+                </div>
+              )}
               <div
-                onClick={() => tuneChannel(focusedChannel)}
+                onClick={() => tuneChannel(previewChannel)}
                 className="absolute inset-0 cursor-pointer"
               />
             </>
           )}
+
+          {/* Always-accessible Mute & Expand Preview Controls (reachable via RIGHT from Channels) */}
+          {!(previewChannel && isPreviewLocked) && (
+            <div className="absolute top-2.5 right-2.5 z-10 flex items-center space-x-2 opacity-100">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPreviewBtnIndex(0);
+                  setActivePane('preview');
+                  setPreviewMuted((m) => !m);
+                }}
+                className={`p-2 rounded-lg border cursor-pointer transition-colors ${
+                  activePane === 'preview' && previewBtnIndex === 0
+                    ? 'bg-[var(--tv-accent)] text-black border-white ring-2 ring-white shadow-lg font-black opacity-100'
+                    : 'bg-black/75 hover:bg-black/95 text-white border-white/15 opacity-100'
+                }`}
+                title={previewMuted ? t('live.unmute') : t('live.mute')}
+                aria-label={previewMuted ? t('live.unmute') : t('live.mute')}
+              >
+                {previewMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPreviewBtnIndex(1);
+                  setActivePane('preview');
+                  const target = previewChannel || focusedChannel;
+                  if (target) tuneChannel(target);
+                }}
+                className={`p-2 rounded-lg border cursor-pointer transition-colors ${
+                  activePane === 'preview' && previewBtnIndex === 1
+                    ? 'bg-[var(--tv-accent)] text-black border-white ring-2 ring-white shadow-lg font-black opacity-100'
+                    : 'bg-black/75 hover:bg-black/95 text-white border-white/15 opacity-100'
+                }`}
+                title={t('live.fullscreen')}
+                aria-label={t('live.fullscreen')}
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Channel Banner directly beneath preview */}
+        {/* Collision-Proof Channel Banner directly beneath preview */}
         {focusedChannel && (
-          <div className="mt-2.5 px-3.5 py-2.5 rounded-xl bg-[#141824] border border-white/10 flex items-center justify-between shrink-0 min-w-0 gap-2">
-            <div className="flex items-center space-x-3 min-w-0 flex-1 pr-2">
-              <span className="font-mono text-xl font-black text-amber-400 shrink-0">
-                #{focusedChannel.num}
-              </span>
-              <ChannelLogo channelName={focusedChannel.name} logoUrl={focusedChannel.logo} size="md" />
-              <div className="truncate min-w-0 flex-1">
-                <div className="text-base font-extrabold text-white truncate min-w-0">
-                  {focusedChannel.name}
-                </div>
-                <span className="text-xs sm:text-sm text-zinc-400 font-semibold truncate block min-w-0">
-                  {focusedChannel.group}
+          <div className="mt-2.5 px-3.5 py-2.5 rounded-xl bg-[#131722] border border-white/10 flex items-center space-x-3 shrink-0 min-w-0">
+            <ChannelLogo
+              channelName={focusedChannel.name}
+              logoUrl={focusedChannel.logo}
+              size="sm"
+            />
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <div className="flex items-baseline space-x-2 min-w-0">
+                <span className="font-mono text-sm font-black text-amber-400 shrink-0">
+                  #{focusedChannel.num}
                 </span>
+                <h3 className="text-base font-extrabold text-white truncate min-w-0 flex-1">
+                  {focusedChannel.name}
+                </h3>
+              </div>
+              <div className="flex items-center space-x-2 mt-0.5 min-w-0 text-xs font-semibold text-zinc-400">
+                <span className="truncate min-w-0">
+                  {normalizeGroupName(focusedChannel.group)}
+                </span>
+                {focusedTech?.resLabel && (
+                  <>
+                    <span className="text-white/25 shrink-0">·</span>
+                    <span className="px-1.5 py-0 rounded bg-purple-500/15 border border-purple-400/30 font-mono text-xs font-bold text-purple-200 shrink-0">
+                      {focusedTech.resLabel}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
-
-            {focusedTech && (
-              <div className="flex items-center space-x-2 shrink-0 text-xs font-mono">
-                <span className="px-2.5 py-1 rounded bg-purple-600/30 text-purple-300 border border-purple-500/40 font-bold">
-                  {focusedTech.resLabel}
-                </span>
-                <span className="px-2.5 py-1 rounded bg-white/10 text-zinc-300 font-bold hidden sm:inline">
-                  {focusedTech.audioCodec}
-                </span>
-              </div>
-            )}
           </div>
         )}
 
-        {/* Scrollable EPG Program Schedule List */}
-        <div className="flex items-center justify-between mt-3 mb-1.5 px-1 shrink-0 gap-2">
-          <div className="flex items-center space-x-2 text-xs sm:text-sm font-black uppercase tracking-wider text-zinc-300 truncate min-w-0">
+        {/* Schedule Section Header */}
+        <div className="flex items-center justify-between mt-3 mb-2 px-1 shrink-0 gap-2">
+          <div className="flex items-center space-x-2 text-xs font-black uppercase tracking-wider text-zinc-300 truncate min-w-0">
             {activePane === 'epg' && (
-              <span className="w-2.5 h-2.5 rounded-full bg-purple-400 shrink-0" />
+              <span className="w-2 h-2 rounded-full bg-[var(--tv-accent)] shrink-0" />
             )}
-            <Clock className="w-4 h-4 text-purple-400 shrink-0" />
+            <TvGuideIcon className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
             <span className="truncate">{t('live.programSchedule')}</span>
           </div>
-          <span className="text-xs sm:text-sm font-mono text-zinc-300 font-bold shrink-0">
-            {t('live.today')}
-          </span>
+          {daySchedule.length > 0 && (
+            <span className="text-xs font-mono text-zinc-400 font-bold shrink-0">
+              {t('live.today')}
+            </span>
+          )}
         </div>
 
+        {/* Genuine Stacked Timeline OR Calm Empty-Guide Card */}
         <div className="flex-1 overflow-y-auto space-y-2 pr-1 min-h-0" data-tv-pane="epg">
-          {daySchedule.map((prog, pIdx) => {
-            const isEpgFocused = activePane === 'epg' && epgIndex === pIdx;
-
-            return (
-              <div
-                key={prog.id}
-                ref={(el) => {
-                  epgItemRefs.current[pIdx] = el;
-                }}
-                onClick={() => {
-                  globalRemote.clearVisualFocus();
-                  setEpgIndex(pIdx);
-                  setActivePane('epg');
-                  if (focusedChannel) tuneChannel(focusedChannel);
-                }}
-                style={{
-                  boxShadow: isEpgFocused
-                    ? '0 0 0 2px #ffffff, 0 0 12px var(--tv-accent-glow)'
-                    : undefined,
-                }}
-                className={`px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-2 transition-all cursor-pointer border ${isEpgFocused
-                  ? 'bg-purple-600/35 border-white text-white'
-                  : prog.isLive
-                    ? 'bg-[#181c2a] border-purple-500/40 text-white'
-                    : 'bg-[#121520] border-white/5 text-zinc-300 hover:bg-[#181c2a]'
-                  }`}
-              >
-                <div className="flex items-center space-x-2 truncate min-w-0 flex-1 pr-2">
-                  {isEpgFocused && (
-                    <ChevronRight className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
-                  )}
-                  <div className="truncate min-w-0 flex-1">
-                    <span className="font-bold text-sm sm:text-base truncate block min-w-0">
-                      {prog.title}
-                    </span>
-                    {prog.description && (
-                      <span className="text-xs text-zinc-400 truncate block min-w-0">
-                        {prog.description}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center space-x-2 shrink-0">
-                  <span className="font-mono text-xs sm:text-sm text-zinc-300 font-semibold">
-                    {prog.startStr} – {prog.endStr}
-                  </span>
-                  {prog.isLive ? (
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" title={t('live.liveNow')} />
-                  ) : (
-                    <span className="w-2.5 h-2.5 rounded-full bg-zinc-600" />
-                  )}
-                </div>
+          {daySchedule.length === 0 ? (
+            <div className="rounded-2xl bg-[#111520] border border-white/8 px-5 py-6 flex flex-col items-center justify-center text-center">
+              <div className="w-11 h-11 rounded-2xl bg-white/6 border border-white/10 flex items-center justify-center text-zinc-400 mb-2.5">
+                <TvGuideIcon className="w-6 h-6" />
               </div>
-            );
-          })}
+              <div className="text-sm font-extrabold text-zinc-200">
+                No Program Guide
+              </div>
+              <p className="text-xs text-zinc-400 mt-1 max-w-[22rem]">
+                Schedule listings aren’t provided for this channel. Press OK to watch live.
+              </p>
+            </div>
+          ) : (
+            daySchedule.map((prog, pIdx) => {
+              const isEpgFocused = activePane === 'epg' && epgIndex === pIdx;
+              const showDesc = Boolean(prog.description && (prog.isLive || isEpgFocused));
+
+              return (
+                <div
+                  key={prog.id}
+                  ref={(el) => {
+                    epgItemRefs.current[pIdx] = el;
+                  }}
+                  onClick={() => {
+                    globalRemote.clearVisualFocus();
+                    setEpgIndex(pIdx);
+                    setActivePane('epg');
+                    if (focusedChannel) tuneChannel(focusedChannel);
+                  }}
+                  style={{
+                    boxShadow: isEpgFocused
+                      ? '0 0 0 2px #ffffff, 0 4px 14px var(--tv-accent-glow)'
+                      : undefined,
+                  }}
+                  className={`px-3.5 py-2.5 rounded-xl border cursor-pointer transition-colors duration-75 min-w-0 ${
+                    isEpgFocused
+                      ? 'bg-[#1b2234] border-white text-white'
+                      : prog.isLive
+                      ? 'bg-[#151b29] border-emerald-500/35 text-white'
+                      : 'bg-[#111520] border-white/6 text-zinc-200 hover:bg-[#161b29] hover:border-white/15'
+                  }`}
+                >
+                  {/* Row 1: Monospace Time Range + Concise LIVE / NEXT Pill */}
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-mono text-xs font-bold text-zinc-300 truncate">
+                      {prog.startStr} – {prog.endStr}
+                    </span>
+
+                    {prog.isLive ? (
+                      <span
+                        className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-black uppercase tracking-wider shrink-0"
+                        title={t('live.liveNow')}
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <span>{t('common.live')}</span>
+                      </span>
+                    ) : prog.isNext ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-amber-300 text-xs font-black uppercase tracking-wider shrink-0">
+                        NEXT
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {/* Row 2: 100%-Width Program Title (Zero Horizontal Collision) */}
+                  <div className="mt-1 text-sm sm:text-base font-extrabold text-white truncate min-w-0">
+                    {prog.title}
+                  </div>
+
+                  {/* Row 3: 1-Line Synopsis ONLY on Live or Focused Card */}
+                  {showDesc && (
+                    <p className="mt-0.5 text-xs text-zinc-400 truncate min-w-0">
+                      {prog.description}
+                    </p>
+                  )}
+
+                  {/* Row 4: Subtle Live Progress Hairline */}
+                  {prog.isLive && (
+                    <div className="mt-2 w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-400"
+                        style={{ width: `${prog.progressPct}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -1591,24 +2411,44 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         onClose={() => {
           setIsPinModalOpen(false);
           setPendingLockTarget(null);
+          setPendingDialChannel(null);
         }}
         onSuccess={() => {
-          if (pendingLockTarget) {
-            setUnlockedCategories((prev) => new Set([...prev, pendingLockTarget]));
-            const targetCh =
-              (focusedChannel && focusedChannel.group === pendingLockTarget ? focusedChannel : null) ||
-              filteredChannels.find((c) => c.group === pendingLockTarget) ||
-              channels.find((c) => c.group === pendingLockTarget);
-            if (targetCh) {
-              onSelectChannel(targetCh, true, true);
-            }
+          const outcome = applyLiveCategoryPinUnlock({
+            pendingLockTarget,
+            pendingDialChannel,
+          });
+          if (outcome.unlockGroup) {
+            setUnlockedCategories((prev) =>
+              prev.has(outcome.unlockGroup!) ? prev : new Set([...prev, outcome.unlockGroup!])
+            );
+            onUnlockGroup?.(outcome.unlockGroup);
+          }
+          if (outcome.playChannel) {
+            destroyPreviewEngine();
+            onSelectChannel(outcome.playChannel, true, true);
+          } else if (outcome.revealGroup) {
+            setSelectedGroup(outcome.revealGroup);
+            setFocusedIndex(0);
+            setActivePane('channels');
+            globalRemote.clearVisualFocus();
+            showTransientToast(t('live.categoryUnlockedToast', { category: outcome.revealGroup }));
           }
           setIsPinModalOpen(false);
           setPendingLockTarget(null);
+          setPendingDialChannel(null);
         }}
         correctPin={settings?.parentalPin || '0000'}
-        targetName={pendingLockTarget ? `${t('live.categoryKey')}: ${pendingLockTarget}` : t('pin.protectedChannel')}
-        description={t('pin.lockedChannelDesc')}
+        targetName={
+          pendingLockTarget
+            ? `${t('live.categoryKey')}: ${pendingLockTarget}`
+            : t('pin.protectedChannel')
+        }
+        description={
+          pendingLockTarget && !pendingDialChannel
+            ? t('pin.lockedCategoryDesc')
+            : t('pin.lockedChannelDesc')
+        }
       />
     </div>
   );
