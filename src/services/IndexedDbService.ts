@@ -10,12 +10,18 @@ export class IndexedDbService {
   static async getDb(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
 
-    this.dbPromise = new Promise((resolve, reject) => {
+    const openPromise = new Promise<IDBDatabase>((resolve, reject) => {
       if (typeof window === 'undefined' || !window.indexedDB) {
         return reject(new Error('IndexedDB not supported'));
       }
 
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
+      let settled = false;
+      const openTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('Catalog database open timed out'));
+      }, 10000);
 
       request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
         const db = (event.target as IDBOpenDBRequest).result;
@@ -45,11 +51,81 @@ export class IndexedDbService {
         }
       };
 
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        if (settled) {
+          request.result.close();
+          return;
+        }
+        settled = true;
+        clearTimeout(openTimer);
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          this.dbPromise = null;
+        };
+        resolve(db);
+      };
+      request.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(openTimer);
+        reject(request.error || new Error('Could not open the catalog database'));
+      };
+      request.onblocked = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(openTimer);
+        reject(new Error('Catalog database is blocked by another app session'));
+      };
     });
 
-    return this.dbPromise;
+    this.dbPromise = openPromise;
+    openPromise.catch(() => {
+      if (this.dbPromise === openPromise) this.dbPromise = null;
+    });
+    return openPromise;
+  }
+
+  private static async readAll<T>(storeName: string): Promise<T[]> {
+    const db = await this.getDb();
+    return new Promise<T[]>((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readonly');
+      const request = tx.objectStore(storeName).getAll();
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { tx.abort(); } catch { /* transaction may already be complete */ }
+        reject(new Error(`Reading ${storeName} timed out`));
+      }, 10000);
+      const fail = (error: DOMException | Error | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error || new Error(`Could not read ${storeName}`));
+      };
+      request.onsuccess = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(Array.isArray(request.result) ? request.result as T[] : []);
+      };
+      request.onerror = () => fail(request.error);
+      tx.onabort = () => fail(tx.error);
+    });
+  }
+
+  /** Strict catalog reads for screens that need a retryable error state. */
+  static getChannelsStrict(): Promise<Channel[]> {
+    return this.readAll<Channel>('channels');
+  }
+
+  static async getVodMoviesStrict(): Promise<VodItem[]> {
+    return this.readAll<VodItem>('vod_movies');
+  }
+
+  static async getVodSeriesStrict(): Promise<VodItem[]> {
+    return this.readAll<VodItem>('vod_series');
   }
 
   /**

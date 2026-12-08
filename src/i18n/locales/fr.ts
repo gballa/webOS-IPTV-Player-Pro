@@ -18,6 +18,7 @@ export const fr: TranslationDictionary = {
   'common.save': 'Enregistrer',
   'common.apply': 'Appliquer',
   'common.retry': 'Réessayer',
+  'common.continue': 'Continuer',
   'common.dismiss': 'Ignorer',
   'common.clear': 'Effacer',
   'common.del': 'Suppr',
@@ -900,8 +901,11 @@ export const fr: TranslationDictionary = {
     'Indiquez vos serveurs IPv4 DNS primaire et secondaire (ex. 1.1.1.1, 4.4.4.4 ou SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Les données enregistrées n’ont pas pu être chargées. Réessayez ou continuez avec les données disponibles.',
+  'loader.screenFailed': 'Cette page n’a pas pu s’ouvrir. Redémarrez l’application pour réessayer.',
   'loader.initializing': 'Initialisation du moteur Smart TV...',
-  'loader.loadingChannels': 'Synchronisation des chaînes et du guide EPG...',
+  'loader.loadingChannels': 'Chargement des chaînes TV en direct...',
+  'loader.loadingVod': 'Chargement des films et des séries...',
   'loader.loadingView': 'Ouverture de la vue...',
   'loader.preparingStream': 'Préparation du moteur vidéo...',
   'loader.readyBadge': '4K HDR • MOTEUR ULTRA-RÉACTIF',

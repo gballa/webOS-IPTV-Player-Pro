@@ -493,3 +493,13 @@ video::-webkit-media-controls {
   animation: tvPulseHalo 2.2s ease-in-out infinite;
   will-change: transform, opacity;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-loader-beam,
+  .tv-loader-pulse {
+    animation: none !important;
+  }
+  .animate-spin {
+    animation: none !important;
+  }
+}

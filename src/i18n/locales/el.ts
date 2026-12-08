@@ -18,6 +18,7 @@ export const el: TranslationDictionary = {
   'common.save': 'Αποθήκευση',
   'common.apply': 'Εφαρμογή',
   'common.retry': 'Επανάληψη',
+  'common.continue': 'Συνέχεια',
   'common.dismiss': 'Κλείσιμο',
   'common.clear': 'Καθαρισμός',
   'common.del': 'Διαγρ.',
@@ -900,8 +901,11 @@ export const el: TranslationDictionary = {
     'Ορίστε οποιονδήποτε κύριο & δευτερεύοντα διακομιστή IPv4 DNS (π.χ. 1.1.1.1, 4.4.4.4 ή SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Δεν φορτώθηκαν τα αποθηκευμένα δεδομένα. Δοκιμάστε ξανά ή συνεχίστε με τα διαθέσιμα δεδομένα.',
+  'loader.screenFailed': 'Δεν ήταν δυνατό το άνοιγμα αυτής της οθόνης. Επανεκκινήστε την εφαρμογή για να δοκιμάσετε ξανά.',
   'loader.initializing': 'Εκκίνηση Μηχανής Smart TV...',
-  'loader.loadingChannels': 'Συγχρονισμός καναλιών & οδηγού EPG...',
+  'loader.loadingChannels': 'Φόρτωση καναλιών Live TV...',
+  'loader.loadingVod': 'Φόρτωση ταινιών και σειρών...',
   'loader.loadingView': 'Άνοιγμα προβολής...',
   'loader.preparingStream': 'Προετοιμασία μηχανής ροής...',
   'loader.readyBadge': '4K HDR • ΜΗΧΑΝΗ ΜΗΔΕΝΙΚΗΣ ΚΑΘΥΣΤΕΡΗΣΗΣ',

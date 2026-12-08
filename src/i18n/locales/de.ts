@@ -18,6 +18,7 @@ export const de: TranslationDictionary = {
   'common.save': 'Speichern',
   'common.apply': 'Anwenden',
   'common.retry': 'Wiederholen',
+  'common.continue': 'Weiter',
   'common.dismiss': 'Schließen',
   'common.clear': 'Leeren',
   'common.del': 'Löschen',
@@ -900,8 +901,11 @@ export const de: TranslationDictionary = {
     'Geben Sie eigene primäre & sekundäre IPv4-DNS-Server an (z.B. 1.1.1.1 oder SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Die gespeicherten Daten konnten nicht geladen werden. Erneut versuchen oder mit verfügbaren Daten fortfahren.',
+  'loader.screenFailed': 'Diese Ansicht konnte nicht geöffnet werden. Starte die App neu und versuche es erneut.',
   'loader.initializing': 'Smart TV-Engine wird initialisiert...',
-  'loader.loadingChannels': 'Senderliste & EPG werden geladen...',
+  'loader.loadingChannels': 'Live-TV-Sender werden geladen...',
+  'loader.loadingVod': 'Filme und Serien werden geladen...',
   'loader.loadingView': 'Ansicht wird geöffnet...',
   'loader.preparingStream': 'Stream-Engine wird vorbereitet...',
   'loader.readyBadge': '4K HDR • NULL-LATENZ ENGINE',

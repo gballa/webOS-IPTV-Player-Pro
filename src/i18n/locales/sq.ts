@@ -18,6 +18,7 @@ export const sq: TranslationDictionary = {
   'common.save': 'Ruaj',
   'common.apply': 'Zbato',
   'common.retry': 'Provo sërish',
+  'common.continue': 'Vazhdo',
   'common.dismiss': 'Mbyll njoftimin',
   'common.clear': 'Pastro',
   'common.del': 'Fshi',
@@ -900,8 +901,11 @@ export const sq: TranslationDictionary = {
     'Vendosni çdo server IPv4 DNS kryesor & sekondar (p.sh. 1.1.1.1, 4.4.4.4 ose SmartDNS privat).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Të dhënat e ruajtura nuk u ngarkuan. Provo sërish ose vazhdo me të dhënat e disponueshme.',
+  'loader.screenFailed': 'Kjo pamje nuk u hap. Rinis aplikacionin për të provuar sërish.',
   'loader.initializing': 'Duke nisur Motorin Smart TV...',
-  'loader.loadingChannels': 'Duke sinkronizuar kanalet dhe katalogun EPG...',
+  'loader.loadingChannels': 'Duke ngarkuar kanalet Live TV...',
+  'loader.loadingVod': 'Duke ngarkuar filmat dhe serialet...',
   'loader.loadingView': 'Duke hapur pamjen...',
   'loader.preparingStream': 'Duke përgatitur motorin e transmetimit...',
   'loader.readyBadge': '4K HDR • MOTOR ULTRA I SHPEJTË',

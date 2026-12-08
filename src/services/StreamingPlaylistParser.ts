@@ -225,7 +225,8 @@ export class StreamingPlaylistParser {
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let leftover = '';
-    const BATCH_YIELD = 1200;
+    // Keep each main-thread slice short enough for remote input and painting on older TVs.
+    const BATCH_YIELD = 500;
     let linesSinceYield = 0;
 
     while (true) {
@@ -371,7 +372,8 @@ export class StreamingPlaylistParser {
     let processedLines = 0;
     const startTime = Date.now();
 
-    const BATCH_SIZE = 1200;
+    // Yield more often when Worker creation is unavailable on older webOS builds.
+    const BATCH_SIZE = 500;
 
     while (currentPos < totalLength) {
       if (signal?.aborted) {

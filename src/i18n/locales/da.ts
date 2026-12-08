@@ -18,6 +18,7 @@ export const da: TranslationDictionary = {
   'common.save': 'Gem',
   'common.apply': 'Anvend',
   'common.retry': 'Prøv igen',
+  'common.continue': 'Fortsæt',
   'common.dismiss': 'Afvis',
   'common.clear': 'Ryd',
   'common.del': 'Slet',
@@ -900,8 +901,11 @@ export const da: TranslationDictionary = {
     'Angiv brugerdefineret primær & sekundær IPv4 DNS-server (f.eks. 1.1.1.1, 4.4.4.4 eller SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'De gemte data kunne ikke indlæses. Prøv igen, eller fortsæt med de tilgængelige data.',
+  'loader.screenFailed': 'Denne skærm kunne ikke åbnes. Genstart appen for at prøve igen.',
   'loader.initializing': 'Initialiserer Smart TV-motor...',
-  'loader.loadingChannels': 'Synkroniserer kanaler og EPG-guide...',
+  'loader.loadingChannels': 'Indlæser Live TV-kanaler...',
+  'loader.loadingVod': 'Indlæser film og serier...',
   'loader.loadingView': 'Åbner visning...',
   'loader.preparingStream': 'Forbereder stream-motor...',
   'loader.readyBadge': '4K HDR • ULTRA LAV LATENS',

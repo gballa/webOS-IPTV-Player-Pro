@@ -42,7 +42,7 @@ export const DEFAULT_CACHE_SETTINGS: CacheSettings = {
   autoCleanEnabled: true,
   intervalMinutes: 60, // Clean every 1 hour by default for tight webOS 4.0 memory discipline
   purgePastEpgHours: 2, // Purge EPG entries older than 2 hours ago
-  clearTempImagesOnBoot: true,
+  clearTempImagesOnBoot: false,
   aggressiveMemoryCompaction: true,
 };
 
@@ -126,7 +126,7 @@ export class CacheManagerService {
     if (settings.clearTempImagesOnBoot) {
       setTimeout(() => {
         this.clearImageCaches();
-      }, 5000); // Wait 5s post-boot so initial UI has settled
+      }, 30000); // Keep the image cache warm while the first screen loads.
     }
   }
 

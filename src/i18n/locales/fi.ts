@@ -18,6 +18,7 @@ export const fi: TranslationDictionary = {
   'common.save': 'Tallenna',
   'common.apply': 'Käytä',
   'common.retry': 'Yritä uudelleen',
+  'common.continue': 'Jatka',
   'common.dismiss': 'Sulje',
   'common.clear': 'Tyhjennä',
   'common.del': 'Poista',
@@ -900,8 +901,11 @@ export const fi: TranslationDictionary = {
     'Määritä omat ensisijaiset & toissijaiset IPv4 DNS-palvelimet (esim. 1.1.1.1 tai SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Tallennettuja tietoja ei voitu ladata. Yritä uudelleen tai jatka käytettävissä olevilla tiedoilla.',
+  'loader.screenFailed': 'Tätä näkymää ei voitu avata. Käynnistä sovellus uudelleen ja yritä uudelleen.',
   'loader.initializing': 'Alustetaan Smart TV -moottoria...',
-  'loader.loadingChannels': 'Synkronoidaan kanavia ja EPG-opasta...',
+  'loader.loadingChannels': 'Ladataan suoria TV-kanavia...',
+  'loader.loadingVod': 'Ladataan elokuvia ja sarjoja...',
   'loader.loadingView': 'Avataan näkymää...',
   'loader.preparingStream': 'Valmistellaan suoratoistomoottoria...',
   'loader.readyBadge': '4K HDR • VIIVEETÖN MOOTTORI',

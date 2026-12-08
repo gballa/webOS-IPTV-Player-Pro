@@ -61,6 +61,7 @@ const SmoothPosterImg: React.FC<{ src: string; className?: string }> = React.mem
         src={src}
         alt=""
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}

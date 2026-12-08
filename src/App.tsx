@@ -22,10 +22,11 @@ import { HomeScreen } from './components/Home/HomeScreen';
 import { SleepTimerOverlay } from './components/Player/SleepTimerOverlay';
 import { NumberOverlay } from './components/Player/NumberOverlay';
 import { LoadingScreen } from './components/Common/LoadingScreen';
+import { ChunkLoadBoundary } from './components/Common/ChunkLoadBoundary';
 import { PlaylistOnboardingScreen } from './components/Onboarding/PlaylistOnboardingScreen';
 import { useTranslation } from './i18n';
 
-// Loader thunks enable instant background prefetching after boot so tab transitions have zero chunk stall
+// Loader thunks keep less-used screens out of the initial bundle.
 const loadChannelBrowser = () =>
   import('./components/LiveTv/ChannelBrowser').then((m) => ({ default: m.ChannelBrowser }));
 const loadVideoPlayer = () =>
@@ -109,12 +110,36 @@ function indexProgramsByChannel(programs: readonly Program[]): Map<string, Progr
   return map;
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Catalog loading timed out')), timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
 export default function App() {
   const { t, setLocale } = useTranslation();
-  // App state with high-capacity IndexedDB fallback
-  const [channels, setChannels] = useState<Channel[]>(() => StorageService.getChannels());
   const [playlists, setPlaylists] = useState<PlaylistSource[]>(() => StorageService.getPlaylists());
+  const hasInitialUserPlaylist = playlists.some((p) => p.id !== 'default-curated');
+  const hasUserPlaylistAtRuntime = playlists.some((p) => p.id !== 'default-curated');
+  // Render a small built-in catalog first; read the larger saved snapshot after the first paint.
+  const [channels, setChannels] = useState<Channel[]>(() =>
+    hasInitialUserPlaylist ? [] : DEFAULT_CHANNELS
+  );
   const [settings, setSettings] = useState<AppSettings>(() => StorageService.getSettings());
+  const [channelsReady, setChannelsReady] = useState(false);
+  const [channelsLoading, setChannelsLoading] = useState(false);
+  const [channelsLoadError, setChannelsLoadError] = useState(false);
+  const channelLoadAttemptRef = React.useRef(0);
 
   // Keep active UI locale synchronized with persisted AppSettings
   useEffect(() => {
@@ -131,19 +156,18 @@ export default function App() {
   const epgRefreshSequenceRef = React.useRef(0);
   const autoEpgSignatureRef = React.useRef('');
   const [vodMovies, setVodMovies] = useState<VodItem[]>(() => {
-    const initialPlaylists = StorageService.getPlaylists();
-    const hasReal = initialPlaylists.some((p) => p.id !== 'default-curated');
-    return hasReal ? [] : SAMPLE_VOD.filter((v) => v.type === 'movie');
+    return hasInitialUserPlaylist ? [] : SAMPLE_VOD.filter((v) => v.type === 'movie');
   });
   const [vodSeries, setVodSeries] = useState<VodItem[]>(() => {
-    const initialPlaylists = StorageService.getPlaylists();
-    const hasReal = initialPlaylists.some((p) => p.id !== 'default-curated');
-    return hasReal ? [] : SAMPLE_VOD.filter((v) => v.type === 'series');
+    return hasInitialUserPlaylist ? [] : SAMPLE_VOD.filter((v) => v.type === 'series');
   });
+  const [vodCatalogReady, setVodCatalogReady] = useState(false);
+  const [vodCatalogLoading, setVodCatalogLoading] = useState(false);
+  const [vodCatalogLoadError, setVodCatalogLoadError] = useState(false);
+  const vodLoadAttemptRef = React.useRef(0);
 
   // Startup boot overlay + pre-React splash handoff
   const [bootPhase, setBootPhase] = useState<'active' | 'exiting' | 'done'>('active');
-  const [bootProgress, setBootProgress] = useState<number>(28);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(
     () => !StorageService.isOnboardingCompleted()
   );
@@ -154,92 +178,25 @@ export default function App() {
     [vodMovies, vodSeries]
   );
 
-  // Dismiss static pre-React boot splash immediately and run hydrated TV engine startup
+  // Hand off the static HTML splash only after React has painted its matching version.
   useEffect(() => {
     let cancelled = false;
 
     const preSplash = document.getElementById('boot-splash');
+    const bootWindow = window as Window & { __bootRecoveryTimer?: number };
+    if (bootWindow.__bootRecoveryTimer !== undefined) {
+      clearTimeout(bootWindow.__bootRecoveryTimer);
+      bootWindow.__bootRecoveryTimer = undefined;
+    }
     if (preSplash) {
-      preSplash.remove();
+      preSplash.classList.add('is-done');
     }
 
-    const startTime = Date.now();
-    const safetyTimer = setTimeout(() => {
-      if (!cancelled) {
-        setBootProgress(100);
-        setBootPhase('exiting');
-      }
-    }, 850);
-
-    const initialHasUserPlaylist = playlists.some((p) => p.id !== 'default-curated');
-    const sampleIdSet = new Set(SAMPLE_VOD.map((v) => v.id));
-    const defaultChIdSet = new Set(DEFAULT_CHANNELS.map((c) => c.id));
-
-    Promise.allSettled([
-      IndexedDbService.getChannels(!initialHasUserPlaylist).then((loaded) => {
-        if (cancelled) return;
-        const cleaned = initialHasUserPlaylist
-          ? loaded.filter((c) => !defaultChIdSet.has(c.id))
-          : loaded;
-        if (cleaned.length > 0) {
-          setChannels(cleaned);
-          const firstSafe =
-            cleaned.find(
-              (c) =>
-                !ParentalService.isChannelLocked(c, settings) &&
-                !ParentalService.isChannelCategoryHidden(c, settings)
-            ) || cleaned[0];
-          if (
-            !currentChannel ||
-            currentChannel.id === DEFAULT_CHANNELS[0].id ||
-            ParentalService.isChannelLocked(currentChannel, settings) ||
-            ParentalService.isChannelCategoryHidden(currentChannel, settings)
-          ) {
-            setCurrentChannel(firstSafe);
-          }
-          if (cleaned.length !== loaded.length) {
-            IndexedDbService.saveChannels(cleaned, true);
-          }
-        }
-        setBootProgress((p) => Math.max(p, 58));
-      }),
-      IndexedDbService.getVodMovies(!initialHasUserPlaylist).then((movies) => {
-        if (cancelled) return;
-        if (initialHasUserPlaylist) {
-          const cleaned = movies.filter((m) => !sampleIdSet.has(m.id));
-          setVodMovies(cleaned);
-          if (cleaned.length !== movies.length) {
-            IndexedDbService.saveVodMovies(cleaned, true);
-          }
-        } else if (movies.length > 0) {
-          setVodMovies(movies);
-        }
-        setBootProgress((p) => Math.max(p, 78));
-      }),
-      IndexedDbService.getVodSeries(!initialHasUserPlaylist).then((series) => {
-        if (cancelled) return;
-        if (initialHasUserPlaylist) {
-          const cleaned = series.filter((s) => !sampleIdSet.has(s.id));
-          setVodSeries(cleaned);
-          if (cleaned.length !== series.length) {
-            IndexedDbService.saveVodSeries(cleaned, true);
-          }
-        } else if (series.length > 0) {
-          setVodSeries(series);
-        }
-        setBootProgress((p) => Math.max(p, 92));
-      }),
-    ]).then(() => {
-      if (cancelled) return;
-      clearTimeout(safetyTimer);
-      setBootProgress(100);
-      const elapsed = Date.now() - startTime;
-      // Brief minimum showcase beat (420ms total) for crisp visual continuity, then smooth fade
-      const remaining = Math.max(0, 420 - elapsed);
-      setTimeout(() => {
-        if (!cancelled) setBootPhase('exiting');
-      }, remaining);
-    });
+    // Keep the React splash fully visible underneath until the HTML splash finishes its fade.
+    const removeStaticSplash = window.setTimeout(() => {
+      preSplash?.remove();
+      if (!cancelled) setBootPhase('exiting');
+    }, 240);
 
     // Initialize webOS Cache Manager periodic maintenance (strip any legacy synthetic EPG entries)
     CacheManagerService.init((filteredProgs) => {
@@ -257,16 +214,9 @@ export default function App() {
     DnsService.ensureBundledServiceAwake();
     DnsService.init(settings);
 
-    // Prefetch lazy view chunks during idle time so navigating between screens is instantaneous
-    const prefetchAll = () => {
-      void loadChannelBrowser();
-      void loadVodBrowser();
-      void loadSettingsView();
-      void loadEpgGuide();
-      void loadVideoPlayer();
-      void loadQuickPageSwitcher();
-      void loadPinEntryModal();
-      void loadSearchModal();
+    // Warm only the two main browsing screens, after startup has had time to settle.
+    const prefetchMainScreens = () => {
+      void Promise.all([loadChannelBrowser(), loadVodBrowser()]);
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -274,12 +224,12 @@ export default function App() {
     };
     const idleId =
       typeof w.requestIdleCallback === 'function'
-        ? w.requestIdleCallback(prefetchAll, { timeout: 600 })
-        : window.setTimeout(prefetchAll, 160);
+        ? w.requestIdleCallback(prefetchMainScreens, { timeout: 1200 })
+        : window.setTimeout(prefetchMainScreens, 1200);
 
     return () => {
       cancelled = true;
-      clearTimeout(safetyTimer);
+      clearTimeout(removeStaticSplash);
       if (typeof w.cancelIdleCallback === 'function' && typeof idleId === 'number') {
         w.cancelIdleCallback(idleId);
       } else {
@@ -325,11 +275,167 @@ export default function App() {
           !ParentalService.isChannelCategoryHidden(c, settings)
       ) || channels[0] || DEFAULT_CHANNELS[0]
   );
+  const loadChannelCatalog = useCallback(async (force = false) => {
+    if (channelsReady || (channelsLoading && !force) || (channelsLoadError && !force)) return;
+    const attempt = ++channelLoadAttemptRef.current;
+    setChannelsLoading(true);
+    setChannelsLoadError(false);
+    try {
+      const loaded = await withTimeout(
+        IndexedDbService.getChannelsStrict(),
+        12000
+      );
+      if (attempt !== channelLoadAttemptRef.current) return;
+      const defaultIds = new Set(DEFAULT_CHANNELS.map((channel) => channel.id));
+      const cleaned = hasUserPlaylistAtRuntime
+        ? loaded.filter((channel) => !defaultIds.has(channel.id))
+        : loaded;
+      if (hasUserPlaylistAtRuntime && cleaned.length === 0 && channels.length === 0) {
+        throw new Error('No saved channels are available');
+      }
+      const nextChannels = cleaned.length > 0
+        ? cleaned
+        : channels.length > 0
+        ? channels
+        : hasUserPlaylistAtRuntime
+        ? []
+        : DEFAULT_CHANNELS;
+      setChannels(nextChannels);
+      const safeChannel = nextChannels.find(
+        (channel) =>
+          !ParentalService.isChannelLocked(channel, settings) &&
+          !ParentalService.isChannelCategoryHidden(channel, settings)
+      ) || nextChannels[0] || DEFAULT_CHANNELS[0];
+      setCurrentChannel((current) =>
+        !current ||
+        current.id === DEFAULT_CHANNELS[0].id ||
+        !nextChannels.some((channel) => channel.id === current.id) ||
+        ParentalService.isChannelLocked(current, settings) ||
+        ParentalService.isChannelCategoryHidden(current, settings)
+          ? safeChannel
+          : current
+      );
+      setChannelsReady(true);
+      if (cleaned.length !== loaded.length) void IndexedDbService.saveChannels(cleaned, true);
+    } catch {
+      if (attempt === channelLoadAttemptRef.current) setChannelsLoadError(true);
+    } finally {
+      if (attempt === channelLoadAttemptRef.current) setChannelsLoading(false);
+    }
+  }, [channels, channelsReady, channelsLoading, channelsLoadError, hasUserPlaylistAtRuntime, settings]);
+
+  const loadVodCatalog = useCallback(async (force = false) => {
+    if (vodCatalogReady || (vodCatalogLoading && !force) || (vodCatalogLoadError && !force)) return;
+    const attempt = ++vodLoadAttemptRef.current;
+    setVodCatalogLoading(true);
+    setVodCatalogLoadError(false);
+    try {
+      const [movies, series] = await withTimeout(
+        Promise.all([IndexedDbService.getVodMoviesStrict(), IndexedDbService.getVodSeriesStrict()]),
+        15000
+      );
+      if (attempt !== vodLoadAttemptRef.current) return;
+      const sampleIds = new Set(SAMPLE_VOD.map((item) => item.id));
+      const cleanedMovies = hasUserPlaylistAtRuntime ? movies.filter((item) => !sampleIds.has(item.id)) : movies;
+      const cleanedSeries = hasUserPlaylistAtRuntime ? series.filter((item) => !sampleIds.has(item.id)) : series;
+      setVodMovies(cleanedMovies.length || hasUserPlaylistAtRuntime ? cleanedMovies : SAMPLE_VOD.filter((item) => item.type === 'movie'));
+      setVodSeries(cleanedSeries.length || hasUserPlaylistAtRuntime ? cleanedSeries : SAMPLE_VOD.filter((item) => item.type === 'series'));
+      setVodCatalogReady(true);
+      if (cleanedMovies.length !== movies.length) void IndexedDbService.saveVodMovies(cleanedMovies, true);
+      if (cleanedSeries.length !== series.length) void IndexedDbService.saveVodSeries(cleanedSeries, true);
+    } catch {
+      if (attempt === vodLoadAttemptRef.current) setVodCatalogLoadError(true);
+    } finally {
+      if (attempt === vodLoadAttemptRef.current) setVodCatalogLoading(false);
+    }
+  }, [vodCatalogReady, vodCatalogLoading, vodCatalogLoadError, hasUserPlaylistAtRuntime]);
+
+  const continueWithCachedChannels = useCallback(() => {
+    setChannelsLoadError(false);
+    setChannelsReady(true);
+  }, []);
+  const continueWithoutVodCatalog = useCallback(() => {
+    setVodCatalogLoadError(false);
+    setVodCatalogReady(true);
+  }, []);
+
+  // Parse the bounded local snapshot only after the first app frame, then keep Live TV's
+  // complete catalog loading demand-driven so Home can appear quickly.
+  useEffect(() => {
+    let snapshotTimer: number | undefined;
+    const snapshotFrame = requestAnimationFrame(() => {
+      snapshotTimer = window.setTimeout(() => {
+        const snapshot = StorageService.getChannels();
+        const defaultIds = new Set(DEFAULT_CHANNELS.map((channel) => channel.id));
+        const cleaned = hasInitialUserPlaylist
+          ? snapshot.filter((channel) => !defaultIds.has(channel.id))
+          : snapshot;
+        if (cleaned.length === 0) return;
+        setChannels((current) => current.length > cleaned.length ? current : cleaned);
+        setCurrentChannel((current) =>
+          cleaned.some((channel) => channel.id === current.id)
+            ? current
+            : cleaned.find(
+                (channel) =>
+                  !ParentalService.isChannelLocked(channel, settings) &&
+                  !ParentalService.isChannelCategoryHidden(channel, settings)
+              ) || cleaned[0]
+        );
+      }, 0);
+    });
+    return () => {
+      cancelAnimationFrame(snapshotFrame);
+      if (snapshotTimer !== undefined) clearTimeout(snapshotTimer);
+    };
+  }, []);
+
   const [activeLiveChannel, setActiveLiveChannel] = useState<Channel | null>(null);
   const [isFullscreenPlayer, setIsFullscreenPlayer] = useState(false);
   const [isRemoteSimOpen, setIsRemoteSimOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isQuickSwitcherOpen, setIsQuickSwitcherOpen] = useState(false);
+
+  useEffect(() => {
+    if (activeTab === 'live' || activeTab === 'favorites' || activeTab === 'epg' || activeTab === 'settings' || isFullscreenPlayer || isSearchOpen) {
+      void loadChannelCatalog();
+    }
+  }, [activeTab, isFullscreenPlayer, isSearchOpen, loadChannelCatalog]);
+
+  useEffect(() => {
+    if (
+      bootPhase !== 'done' ||
+      channelsReady ||
+      channelsLoading ||
+      channelsLoadError
+    ) return;
+
+    const w = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const task = () => void loadChannelCatalog();
+    const taskId = typeof w.requestIdleCallback === 'function'
+      ? w.requestIdleCallback(task, { timeout: 1800 })
+      : window.setTimeout(task, 1200);
+    return () => {
+      if (typeof w.cancelIdleCallback === 'function' && typeof taskId === 'number') {
+        w.cancelIdleCallback(taskId);
+      } else {
+        clearTimeout(taskId);
+      }
+    };
+  }, [bootPhase, channelsReady, channelsLoading, channelsLoadError, loadChannelCatalog]);
+
+  useEffect(() => {
+    if (
+      activeTab === 'vod' ||
+      activeTab === 'series' ||
+      isSearchOpen ||
+      (activeTab === 'home' && settings.homeLayout === 'classic')
+    ) {
+      void loadVodCatalog();
+    }
+  }, [activeTab, isSearchOpen, settings.homeLayout, loadVodCatalog]);
 
   // Sleep Timer countdown engine
   const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<number | null>(() => {
@@ -880,11 +986,11 @@ export default function App() {
     .join('|');
 
   useEffect(() => {
-    if (bootPhase !== 'done' || !channels.length || !autoEpgSignature) return;
+    if (bootPhase !== 'done' || !channelsReady || !channels.length || !autoEpgSignature) return;
     if (autoEpgSignatureRef.current === autoEpgSignature) return;
     autoEpgSignatureRef.current = autoEpgSignature;
     void refreshXtreamEpg();
-  }, [bootPhase, channels.length, autoEpgSignature, refreshXtreamEpg]);
+  }, [bootPhase, channelsReady, channels.length, autoEpgSignature, refreshXtreamEpg]);
 
   const hasUserPlaylist = useMemo(
     () => playlists.some((p) => p.id !== 'default-curated'),
@@ -1042,11 +1148,19 @@ export default function App() {
       StorageService.savePlaylists(nextPlaylists);
 
       if (nextPlaylists.length === 0) {
+        channelLoadAttemptRef.current++;
+        vodLoadAttemptRef.current++;
         setChannels(DEFAULT_CHANNELS);
         setCurrentChannel(DEFAULT_CHANNELS[0]);
         setActiveLiveChannel(null);
         setVodMovies(SAMPLE_VOD.filter((v) => v.type === 'movie'));
         setVodSeries(SAMPLE_VOD.filter((v) => v.type === 'series'));
+        setChannelsReady(true);
+        setChannelsLoading(false);
+        setChannelsLoadError(false);
+        setVodCatalogReady(true);
+        setVodCatalogLoading(false);
+        setVodCatalogLoadError(false);
         StorageService.saveChannels(DEFAULT_CHANNELS);
         IndexedDbService.saveChannels(DEFAULT_CHANNELS, true);
         IndexedDbService.saveVodMovies(SAMPLE_VOD.filter((v) => v.type === 'movie'), true);
@@ -1336,11 +1450,19 @@ export default function App() {
   }, []);
 
   const handleClearDatabase = useCallback(() => {
+    channelLoadAttemptRef.current++;
+    vodLoadAttemptRef.current++;
     setChannels(DEFAULT_CHANNELS);
     setCurrentChannel(DEFAULT_CHANNELS[0]);
     setActiveLiveChannel(null);
     setVodMovies(SAMPLE_VOD.filter((v) => v.type === 'movie'));
     setVodSeries(SAMPLE_VOD.filter((v) => v.type === 'series'));
+    setChannelsReady(true);
+    setChannelsLoading(false);
+    setChannelsLoadError(false);
+    setVodCatalogReady(true);
+    setVodCatalogLoading(false);
+    setVodCatalogLoadError(false);
     StorageService.saveChannels(DEFAULT_CHANNELS);
     IndexedDbService.saveChannels(DEFAULT_CHANNELS, true);
     IndexedDbService.saveVodMovies(SAMPLE_VOD.filter((v) => v.type === 'movie'), true);
@@ -1422,13 +1544,14 @@ export default function App() {
   }, [bootPhase, showOnboarding, playlists, channels, handleRefreshPortalSource]);
 
   return (
+    <ChunkLoadBoundary failureMessage={t('loader.screenFailed')} retryLabel={t('common.retry')}>
     <div className="w-screen h-screen flex flex-col overflow-hidden bg-[var(--tv-bg-primary)] text-white select-none relative">
       {/* Fancy Modern Startup Loading Screen */}
       {bootPhase !== 'done' && (
         <LoadingScreen
           variant="fullscreen"
-          message={bootProgress < 70 ? t('loader.initializing') : t('loader.loadingChannels')}
-          progress={bootProgress}
+          message={t('loader.initializing')}
+          progress={null}
           exiting={bootPhase === 'exiting'}
         />
       )}
@@ -1562,7 +1685,18 @@ export default function App() {
             )}
 
             <Suspense fallback={<LoadingScreen variant="view" message={t('loader.loadingView')} />}>
-              {activeTab === 'live' && (
+              {activeTab === 'live' && !channelsReady && (
+                <LoadingScreen
+                  variant="view"
+                  message={t('loader.loadingChannels')}
+                  errorMessage={channelsLoadError ? t('loader.loadFailed') : null}
+                  retryLabel={t('common.retry')}
+                  continueLabel={t('common.continue')}
+                  onRetry={channelsLoadError ? () => void loadChannelCatalog(true) : undefined}
+                  onContinue={channelsLoadError ? continueWithCachedChannels : undefined}
+                />
+              )}
+              {activeTab === 'live' && channelsReady && (
                 <ChannelBrowser
                   channels={visibleChannels}
                   playlists={playlists}
@@ -1584,7 +1718,18 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'epg' && (
+              {activeTab === 'epg' && !channelsReady && (
+                <LoadingScreen
+                  variant="view"
+                  message={t('loader.loadingChannels')}
+                  errorMessage={channelsLoadError ? t('loader.loadFailed') : null}
+                  retryLabel={t('common.retry')}
+                  continueLabel={t('common.continue')}
+                  onRetry={channelsLoadError ? () => void loadChannelCatalog(true) : undefined}
+                  onContinue={channelsLoadError ? continueWithCachedChannels : undefined}
+                />
+              )}
+              {activeTab === 'epg' && channelsReady && (
                 <EpgGuide
                   channels={safePublicChannels}
                   programs={programs}
@@ -1599,7 +1744,18 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'vod' && (
+              {(activeTab === 'vod' || activeTab === 'series') && !vodCatalogReady && (
+                <LoadingScreen
+                  variant="view"
+                  message={t('loader.loadingVod')}
+                  errorMessage={vodCatalogLoadError ? t('loader.loadFailed') : null}
+                  retryLabel={t('common.retry')}
+                  continueLabel={t('common.continue')}
+                  onRetry={vodCatalogLoadError ? () => void loadVodCatalog(true) : undefined}
+                  onContinue={vodCatalogLoadError ? continueWithoutVodCatalog : undefined}
+                />
+              )}
+              {activeTab === 'vod' && vodCatalogReady && (
                 <VodBrowser
                   vodItems={allVodItems}
                   movies={vodMovies}
@@ -1617,7 +1773,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'series' && (
+              {activeTab === 'series' && vodCatalogReady && (
                 <VodBrowser
                   vodItems={allVodItems}
                   movies={vodMovies}
@@ -1635,7 +1791,18 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'favorites' && (
+              {activeTab === 'favorites' && !channelsReady && (
+                <LoadingScreen
+                  variant="view"
+                  message={t('loader.loadingChannels')}
+                  errorMessage={channelsLoadError ? t('loader.loadFailed') : null}
+                  retryLabel={t('common.retry')}
+                  continueLabel={t('common.continue')}
+                  onRetry={channelsLoadError ? () => void loadChannelCatalog(true) : undefined}
+                  onContinue={channelsLoadError ? continueWithCachedChannels : undefined}
+                />
+              )}
+              {activeTab === 'favorites' && channelsReady && (
                 <ChannelBrowser
                   channels={favoriteChannels}
                   playlists={playlists}
@@ -1657,7 +1824,18 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'settings' && (
+              {activeTab === 'settings' && !channelsReady && (
+                <LoadingScreen
+                  variant="view"
+                  message={t('loader.loadingChannels')}
+                  errorMessage={channelsLoadError ? t('loader.loadFailed') : null}
+                  retryLabel={t('common.retry')}
+                  continueLabel={t('common.continue')}
+                  onRetry={channelsLoadError ? () => void loadChannelCatalog(true) : undefined}
+                  onContinue={channelsLoadError ? continueWithCachedChannels : undefined}
+                />
+              )}
+              {activeTab === 'settings' && channelsReady && (
                 <SettingsView
                   settings={settings}
                   playlists={playlists}
@@ -1775,5 +1953,6 @@ export default function App() {
         )}
       </Suspense>
     </div>
+    </ChunkLoadBoundary>
   );
 }

@@ -18,6 +18,7 @@ export const en = {
   'common.save': 'Save',
   'common.apply': 'Apply',
   'common.retry': 'Retry',
+  'common.continue': 'Continue',
   'common.dismiss': 'Dismiss',
   'common.clear': 'Clear',
   'common.del': 'Del',
@@ -925,8 +926,11 @@ export const en = {
     'Specify any custom Primary & Secondary IPv4 DNS servers (e.g. 1.1.1.1, 4.4.4.4, 8.8.8.8, or private SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Could not load saved data. Retry or continue with the available data.',
+  'loader.screenFailed': 'This screen could not be opened. Restart the app to try again.',
   'loader.initializing': 'Initializing Smart TV Engine...',
-  'loader.loadingChannels': 'Syncing channels & EPG catalog...',
+  'loader.loadingChannels': 'Loading live channels...',
+  'loader.loadingVod': 'Loading movies and series...',
   'loader.loadingView': 'Opening workspace...',
   'loader.preparingStream': 'Preparing stream engine...',
   'loader.readyBadge': '4K HDR • ZERO-LATENCY ENGINE',

@@ -18,6 +18,7 @@ export const pl: TranslationDictionary = {
   'common.save': 'Zapisz',
   'common.apply': 'Zastosuj',
   'common.retry': 'Ponów',
+  'common.continue': 'Kontynuuj',
   'common.dismiss': 'Zamknij',
   'common.clear': 'Wyczyść',
   'common.del': 'Usuń',
@@ -899,8 +900,11 @@ export const pl: TranslationDictionary = {
     'Podaj dowolne podstawowe i zapasowe serwery IPv4 DNS (np. 1.1.1.1, 4.4.4.4 lub prywatny SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Nie udało się wczytać zapisanych danych. Spróbuj ponownie lub kontynuuj z dostępnymi danymi.',
+  'loader.screenFailed': 'Nie udało się otworzyć tego widoku. Uruchom aplikację ponownie, aby spróbować jeszcze raz.',
   'loader.initializing': 'Uruchamianie silnika Smart TV...',
-  'loader.loadingChannels': 'Synchronizacja kanałów i katalogu EPG...',
+  'loader.loadingChannels': 'Wczytywanie kanałów telewizji na żywo...',
+  'loader.loadingVod': 'Wczytywanie filmów i seriali...',
   'loader.loadingView': 'Otwieranie widoku...',
   'loader.preparingStream': 'Przygotowywanie silnika odtwarzania...',
   'loader.readyBadge': '4K HDR • ULTRA NISKIE OPÓŹNIENIE',

@@ -872,7 +872,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                   >
                     <div className="w-14 h-20 rounded-lg overflow-hidden bg-black/40 shrink-0 border border-white/10 relative">
                       {item.poster ? (
-                        <img src={item.poster} alt={item.title} className="w-full h-full object-cover" />
+                        <img src={item.poster} alt={item.title} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center text-zinc-500">
                           <TvMoviesIcon className="w-6 h-6" />

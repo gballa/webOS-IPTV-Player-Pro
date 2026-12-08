@@ -97,6 +97,25 @@
         background: linear-gradient(90deg, transparent, #00d2ff, transparent);
         animation: bootBeam 1.25s ease-in-out infinite;
       }
+      .boot-recovery {
+        display: none;
+        margin-top: 20px;
+        align-items: center;
+        gap: 12px;
+        flex-direction: column;
+        color: #a1a1aa;
+        font-size: 13px;
+      }
+      .boot-recovery button {
+        min-width: 140px;
+        padding: 10px 18px;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.1);
+        color: white;
+        font: inherit;
+        font-weight: 700;
+      }
       @keyframes bootHalo {
         0%, 100% { transform: scale(0.985); opacity: 0.35; }
         50% { transform: scale(1.035); opacity: 0.85; }
@@ -105,14 +124,17 @@
         0% { transform: translateX(-115%); }
         100% { transform: translateX(255%); }
       }
+      @media (prefers-reduced-motion: reduce) {
+        #boot-splash, .boot-squircle-halo, .boot-beam { transition: none; animation: none; }
+      }
     </style>
   </head>
   <body class="bg-[#06080f] text-white overflow-hidden select-none antialiased">
-    <div id="boot-splash" aria-label="Loading The IPTV Player PRO">
+    <div id="boot-splash" role="status" aria-live="polite" aria-label="Loading The IPTV Player PRO">
       <div class="boot-squircle-wrap">
         <div class="boot-squircle-halo"></div>
         <div class="boot-icon-box">
-          <img src="./assets/largeIcon.png" alt="The IPTV Player PRO" />
+          <img src="./assets/icon-512.png" alt="The IPTV Player PRO" onerror="this.onerror=null;this.src='./assets/largeIcon.png'" />
         </div>
       </div>
       <div class="boot-title-row">
@@ -120,8 +142,18 @@
         <span class="boot-pro">PRO</span>
       </div>
       <div class="boot-track"><div class="boot-beam"></div></div>
+      <div id="boot-recovery" class="boot-recovery">
+        <span>The app is taking longer than expected.</span>
+        <button type="button" onclick="window.location.reload()">Reload app</button>
+      </div>
     </div>
     <div id="root"></div>
+    <script>
+      window.__bootRecoveryTimer = window.setTimeout(function () {
+        var recovery = document.getElementById('boot-recovery');
+        if (recovery) recovery.style.display = 'flex';
+      }, 15000);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

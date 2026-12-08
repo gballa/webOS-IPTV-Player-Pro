@@ -12,6 +12,11 @@ export interface LoadingScreenProps {
   progress?: number | null;
   /** Enables smooth opacity fade-out exit without blocking pointer events */
   exiting?: boolean;
+  errorMessage?: string | null;
+  retryLabel?: string;
+  continueLabel?: string;
+  onRetry?: () => void;
+  onContinue?: () => void;
 }
 
 /**
@@ -19,7 +24,17 @@ export interface LoadingScreenProps {
  * Zero CSS blur, 60fps GPU-composited animations for LG webOS 4.0+ (Chromium 53+).
  */
 export const LoadingScreen: React.FC<LoadingScreenProps> = React.memo(
-  ({ variant = 'fullscreen', message, progress = null, exiting = false }) => {
+  ({
+    variant = 'fullscreen',
+    message,
+    progress = null,
+    exiting = false,
+    errorMessage,
+    retryLabel,
+    continueLabel,
+    onRetry,
+    onContinue,
+  }) => {
     const { t } = useTranslation();
     const [showQuietPill, setShowQuietPill] = useState(false);
 
@@ -39,21 +54,27 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = React.memo(
     if (variant === 'view') {
       return (
         <div
-          role="status"
-          aria-live="polite"
-          aria-label={displayMessage}
-          className="relative flex-1 w-full h-full bg-[#0b0d14] select-none pointer-events-none"
+          role={errorMessage ? 'alert' : 'status'}
+          aria-live={errorMessage ? 'assertive' : 'polite'}
+          aria-label={errorMessage || displayMessage}
+          className={`relative flex-1 w-full h-full bg-[#0b0d14] select-none ${
+            errorMessage
+              ? 'flex flex-col items-center justify-center pointer-events-auto'
+              : 'pointer-events-none'
+          }`}
         >
           {/* Ultra-thin 2px top edge accent sweep */}
-          <div className="absolute inset-x-0 top-0 h-[2px] bg-white/[0.05] overflow-hidden">
-            <div
-              className="tv-loader-beam h-full w-1/3"
-              style={{
-                background:
-                  'linear-gradient(90deg, transparent 0%, var(--tv-accent, #00d2ff) 50%, transparent 100%)',
-              }}
-            />
-          </div>
+          {!errorMessage && (
+            <div className="absolute inset-x-0 top-0 h-[2px] bg-white/[0.05] overflow-hidden">
+              <div
+                className="tv-loader-beam h-full w-1/3"
+                style={{
+                  background:
+                    'linear-gradient(90deg, transparent 0%, var(--tv-accent, #00d2ff) 50%, transparent 100%)',
+                }}
+              />
+            </div>
+          )}
 
           {/* Quiet compact corner squircle pill */}
           <div
@@ -61,17 +82,27 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = React.memo(
               showQuietPill ? 'opacity-100' : 'opacity-0'
             }`}
           >
-            <div
-              className="w-3.5 h-3.5 rounded-full border-2 animate-spin shrink-0"
-              style={{
-                borderColor: 'var(--tv-accent-subtle, rgba(0, 210, 255, 0.22))',
-                borderTopColor: 'var(--tv-accent, #00d2ff)',
-              }}
-            />
+            {!errorMessage && (
+              <div
+                className="w-3.5 h-3.5 rounded-full border-2 animate-spin shrink-0"
+                style={{
+                  borderColor: 'var(--tv-accent-subtle, rgba(0, 210, 255, 0.22))',
+                  borderTopColor: 'var(--tv-accent, #00d2ff)',
+                }}
+              />
+            )}
             <span className="text-xs font-bold text-zinc-200 tracking-wide">
-              {displayMessage}
+              {errorMessage || displayMessage}
             </span>
           </div>
+          {errorMessage && (
+            <LoadingActions
+              retryLabel={retryLabel}
+              continueLabel={continueLabel}
+              onRetry={onRetry}
+              onContinue={onContinue}
+            />
+          )}
         </div>
       );
     }
@@ -79,9 +110,9 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = React.memo(
     // Calm Squircle Monolith Boot Splash (aligned 1:1 with index.html #boot-splash)
     return (
       <div
-        role="status"
-        aria-live="polite"
-        aria-label={displayMessage}
+        role={errorMessage ? 'alert' : 'status'}
+        aria-live={errorMessage ? 'assertive' : 'polite'}
+        aria-label={errorMessage || displayMessage}
         className={`fixed inset-0 z-[120] flex flex-col items-center justify-center overflow-hidden select-none bg-[#06080f] text-white transition-opacity duration-250 ${
           exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
@@ -146,10 +177,49 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = React.memo(
 
           {/* Single Quiet Status Line */}
           <p className="text-xs font-medium text-zinc-400 tracking-wide truncate max-w-xs">
-            {displayMessage}
+            {errorMessage || displayMessage}
           </p>
+          {errorMessage && (
+            <LoadingActions
+              retryLabel={retryLabel}
+              continueLabel={continueLabel}
+              onRetry={onRetry}
+              onContinue={onContinue}
+            />
+          )}
         </div>
       </div>
     );
   }
 );
+
+function LoadingActions({
+  retryLabel,
+  continueLabel,
+  onRetry,
+  onContinue,
+}: Pick<LoadingScreenProps, 'retryLabel' | 'continueLabel' | 'onRetry' | 'onContinue'>) {
+  if (!onRetry && !onContinue) return null;
+  return (
+    <div className="mt-5 flex flex-wrap items-center justify-center gap-3 pointer-events-auto">
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="tv-focusable min-w-32 rounded-xl bg-[var(--tv-accent)] px-5 py-3 text-sm font-black text-black"
+        >
+          {retryLabel || 'Retry'}
+        </button>
+      )}
+      {onContinue && (
+        <button
+          type="button"
+          onClick={onContinue}
+          className="tv-focusable min-w-32 rounded-xl border border-white/20 bg-white/10 px-5 py-3 text-sm font-bold text-white"
+        >
+          {continueLabel || 'Continue'}
+        </button>
+      )}
+    </div>
+  );
+}

@@ -18,6 +18,7 @@ export const es: TranslationDictionary = {
   'common.save': 'Guardar',
   'common.apply': 'Aplicar',
   'common.retry': 'Reintentar',
+  'common.continue': 'Continuar',
   'common.dismiss': 'Descartar',
   'common.clear': 'Limpiar',
   'common.del': 'Borrar',
@@ -900,8 +901,11 @@ export const es: TranslationDictionary = {
     'Especifica servidores DNS IPv4 primario y secundario personalizados (ej. 1.1.1.1 o SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'No se pudieron cargar los datos guardados. Reintenta o continúa con los datos disponibles.',
+  'loader.screenFailed': 'No se pudo abrir esta pantalla. Reinicia la aplicación para intentarlo de nuevo.',
   'loader.initializing': 'Iniciando motor Smart TV...',
-  'loader.loadingChannels': 'Sincronizando canales y guía EPG...',
+  'loader.loadingChannels': 'Cargando canales de TV en directo...',
+  'loader.loadingVod': 'Cargando películas y series...',
   'loader.loadingView': 'Abriendo espacio de trabajo...',
   'loader.preparingStream': 'Preparando motor de transmisión...',
   'loader.readyBadge': '4K HDR • MOTOR DE BAJA LATENCIA',

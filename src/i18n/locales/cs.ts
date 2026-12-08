@@ -18,6 +18,7 @@ export const cs: TranslationDictionary = {
   'common.save': 'Uložit',
   'common.apply': 'Použít',
   'common.retry': 'Znovu',
+  'common.continue': 'Pokračovat',
   'common.dismiss': 'Zavřít',
   'common.clear': 'Vymazat',
   'common.del': 'Smazat',
@@ -900,8 +901,11 @@ export const cs: TranslationDictionary = {
     'Zadejte libovolný vlastní primární & sekundární IPv4 DNS server (např. 1.1.1.1 nebo SmartDNS).',
 
   // ── Modern Loading Screen ──────────────────────────────────────────────────
+  'loader.loadFailed': 'Uložená data se nepodařilo načíst. Zkuste to znovu nebo pokračujte s dostupnými daty.',
+  'loader.screenFailed': 'Tuto obrazovku se nepodařilo otevřít. Restartujte aplikaci a zkuste to znovu.',
   'loader.initializing': 'Inicializace Smart TV enginu...',
-  'loader.loadingChannels': 'Synchronizace kanálů a EPG průvodce...',
+  'loader.loadingChannels': 'Načítání kanálů živého vysílání...',
+  'loader.loadingVod': 'Načítání filmů a seriálů...',
   'loader.loadingView': 'Otevírání obrazovky...',
   'loader.preparingStream': 'Příprava streamovacího enginu...',
   'loader.readyBadge': '4K HDR • NULOVÁ LATENCE',
