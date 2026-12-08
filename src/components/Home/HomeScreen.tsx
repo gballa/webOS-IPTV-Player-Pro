@@ -9,11 +9,11 @@ import {
   Moon,
   X,
   Sparkles,
-  Check,
   Flame,
   User,
   RefreshCw,
 } from 'lucide-react';
+import { useToast } from '../Common/TvToastContext';
 import {
   TvLiveIcon,
   TvGuideIcon,
@@ -72,6 +72,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   onRefreshActivePlaylist,
 }) => {
   const { t, locale, formatDate, formatTime, formatNumber } = useTranslation();
+  const { showToast } = useToast();
   const isEasyLayout = (settings.homeLayout || 'easy') === 'easy';
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
@@ -87,7 +88,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
   // Refresh feedback state
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [refreshToast, setRefreshToast] = useState<string | null>(null);
 
   // Live real-time clock ticker (throttled to 15s since display is HH:MM, avoiding 1Hz full HomeScreen re-renders)
   useEffect(() => {
@@ -105,21 +105,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   const handleRefresh = useCallback(async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
-    setRefreshToast(null);
     try {
       if (onRefreshActivePlaylist) {
         await onRefreshActivePlaylist();
       }
-      setRefreshToast(t('home.refreshSuccess', { count: formatNumber(channels.length) }));
+      showToast(t('home.refreshSuccess', { count: formatNumber(channels.length) }), {
+        variant: 'success',
+      });
     } catch (err: any) {
-      setRefreshToast(t('home.refreshFailed', { error: err.message || 'Connection error' }));
+      showToast(t('home.refreshFailed', { error: err.message || 'Connection error' }), {
+        variant: 'error',
+      });
     } finally {
       setIsRefreshing(false);
-      setTimeout(() => {
-        setRefreshToast(null);
-      }, 3000);
     }
-  }, [isRefreshing, onRefreshActivePlaylist, t, formatNumber, channels.length]);
+  }, [isRefreshing, onRefreshActivePlaylist, t, formatNumber, channels.length, showToast]);
 
   const now = Date.now();
 
@@ -372,7 +372,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   };
 
   return (
-    <div className="flex-1 flex flex-col overflow-y-auto bg-[var(--tv-bg-primary)] px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 select-none">
+    <div className="flex-1 flex flex-col overflow-y-auto bg-[var(--tv-bg-primary)] select-none">
       {isEasyLayout ? (
         /* =====================================================================
            SMARTERS PRO 10-FOOT HERO LAUNCHER (Default `easy` Layout)
@@ -410,7 +410,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 }}
               />
               <div className="flex items-center space-x-2.5 min-w-0">
-                <h1 className="text-xl lg:text-2xl font-black text-white tracking-tight leading-none truncate min-w-0">
+                <h1 className="text-xl lg:text-2xl font-black text-[var(--tv-text-primary)] tracking-tight leading-none truncate min-w-0">
                   {t('common.appName')}
                 </h1>
                 <span className="px-2 py-0.5 rounded-md bg-gradient-to-r from-pink-500 to-purple-600 text-[0.65rem] lg:text-xs font-black text-white uppercase tracking-wider shadow-sm shrink-0">
@@ -420,22 +420,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
 
             {/* Right: Clock & Date pill, Profile button, Refresh button, Search button, Sleep pill */}
-            <div className="flex items-center space-x-3">
-              {/* Refresh Toast Notification */}
-              {refreshToast && (
-                <div className="px-3.5 py-1.5 rounded-full bg-black/70 border border-emerald-400/50 text-emerald-300 text-xs font-bold flex items-center space-x-1.5 shadow-md">
-                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span>{refreshToast}</span>
-                </div>
-              )}
-
+            <div className="flex items-center space-x-3 shrink-0">
               {/* Compact Clock + Date Pill */}
-              <div className="flex items-center space-x-2.5 px-4 py-2 rounded-full bg-[#131722] border border-white/10 text-xs font-mono text-zinc-300 shadow-sm shrink-0">
-                <span className="font-extrabold text-white text-sm tracking-wide">
+              <div className="flex items-center space-x-2.5 px-4 py-2 rounded-full bg-[var(--smarters-surface)] border border-[var(--smarters-border)] text-xs font-mono text-[var(--tv-text-secondary)] shadow-sm shrink-0">
+                <span className="font-extrabold text-[var(--tv-text-primary)] text-sm tracking-wide">
                   {currentTimeStr || '12:00'}
                 </span>
-                <span className="text-zinc-500">|</span>
-                <span className="text-zinc-300 font-semibold">
+                <span className="text-[var(--tv-text-muted)]">|</span>
+                <span className="text-[var(--tv-text-secondary)] font-semibold">
                   {currentDateFormatted || '01/01/2026'}
                 </span>
               </div>
@@ -444,7 +436,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
               <button
                 type="button"
                 onClick={onOpenSearch}
-                className="tv-focusable w-11 h-11 rounded-full bg-[#131722] border border-white/15 hover:border-white/40 flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer transition-colors shadow-sm"
+                className="tv-focusable w-11 h-11 rounded-full bg-[var(--smarters-surface)] border border-[var(--smarters-border)] hover:border-[var(--tv-border-hover)] flex items-center justify-center text-[var(--tv-text-primary)] cursor-pointer transition-colors shadow-sm"
                 title={t('home.headerSearchTooltip')}
               >
                 <TvSearchIcon className="w-5 h-5" />
@@ -460,7 +452,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                     onNavigateTab('settings');
                   }
                 }}
-                className="tv-focusable w-11 h-11 rounded-full bg-[#131722] border border-white/15 hover:border-white/40 flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer transition-colors shadow-sm"
+                className="tv-focusable w-11 h-11 rounded-full bg-[var(--smarters-surface)] border border-[var(--smarters-border)] hover:border-[var(--tv-border-hover)] flex items-center justify-center text-[var(--tv-text-primary)] cursor-pointer transition-colors shadow-sm"
                 title={t('home.headerAccountsTooltip')}
               >
                 <User className="w-5 h-5 stroke-[2.25]" />
@@ -471,15 +463,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 type="button"
                 onClick={handleRefresh}
                 disabled={isRefreshing}
-                className={`tv-focusable w-11 h-11 rounded-full bg-[#131722] border border-white/15 hover:border-white/40 flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer transition-colors shadow-sm ${
-                  isRefreshing ? 'opacity-70 pointer-events-none' : ''
-                }`}
+                className={`tv-focusable w-11 h-11 rounded-full bg-[#131722] border border-white/15 hover:border-white/40 flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer transition-colors shadow-sm ${isRefreshing ? 'opacity-70 pointer-events-none' : ''
+                  }`}
                 title={t('home.headerRefreshTooltip')}
               >
                 <RefreshCw
-                  className={`w-5 h-5 stroke-[2.25] ${
-                    isRefreshing ? 'animate-spin text-[var(--tv-accent)]' : ''
-                  }`}
+                  className={`w-5 h-5 stroke-[2.25] ${isRefreshing ? 'animate-spin text-[var(--tv-accent)]' : ''
+                    }`}
                 />
               </button>
 
@@ -676,29 +666,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                   onOpenSettingsSection('playlists');
                 }
               }}
-              className="tv-focusable px-3.5 py-1.5 lg:px-4 lg:py-2 rounded-full bg-[#131722] border border-white/10 hover:border-white/30 text-xs font-semibold text-zinc-300 flex items-center space-x-2.5 cursor-pointer shadow-sm transition-colors min-w-0 max-w-full"
+              className="tv-focusable px-3.5 py-1.5 lg:px-4 lg:py-2 rounded-full bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] hover:border-[var(--tv-border-hover)] text-xs font-semibold text-[var(--tv-text-secondary)] flex items-center space-x-2.5 cursor-pointer shadow-sm transition-colors min-w-0 max-w-full"
               title={t('home.headerAccountsTooltip')}
             >
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
-              <span className="text-white font-bold truncate min-w-0 max-w-[14rem] line-clamp-1">
+              <span className="text-[var(--tv-text-primary)] font-bold truncate min-w-0 max-w-[14rem] line-clamp-1">
                 {activePlaylist ? activePlaylist.name : t('common.appFullName')}
               </span>
-              <span className="text-zinc-500 shrink-0">·</span>
-              <span className="font-mono text-zinc-400 shrink-0">
+              <span className="text-[var(--tv-text-muted)] shrink-0">·</span>
+              <span className="font-mono text-[var(--tv-text-secondary)] shrink-0">
                 {t('home.cardLiveSubtitle', { count: formatNumber(channels.length) })}
               </span>
             </button>
 
             {/* Right: Engine/DNS pill, LAN Companion pill, Channel Jump pill */}
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <div className="px-3 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-[#131722] border border-white/10 text-xs text-zinc-300 font-mono shadow-sm flex items-center space-x-2 shrink-0">
+              <div className="px-3 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] text-xs text-[var(--tv-text-secondary)] font-mono shadow-sm flex items-center space-x-2 shrink-0">
                 <span className="truncate">
-                  {t('home.engineLabel')} <strong className="text-white uppercase">{settings.playerEngine}</strong>
+                  {t('home.engineLabel')} <strong className="text-[var(--tv-text-primary)] uppercase">{settings.playerEngine}</strong>
                 </span>
-                <span className="text-zinc-600">·</span>
+                <span className="text-[var(--tv-text-muted)]">·</span>
                 <span className="truncate">
                   {t('home.dnsLabel')}{' '}
-                  <strong className="text-white">
+                  <strong className="text-[var(--tv-text-primary)]">
                     {settings.dnsEnabled === false ? 'DHCP' : settings.primaryDns || '1.1.1.1'}
                   </strong>
                 </span>
@@ -707,7 +697,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => setIsLanModalOpen(true)}
-                className="tv-focusable px-3 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-[#131722] border border-white/10 hover:border-white/30 text-xs font-semibold text-zinc-300 flex items-center space-x-1.5 cursor-pointer shadow-sm transition-colors shrink-0"
+                className="tv-focusable px-3 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] hover:border-[var(--tv-border-hover)] text-xs font-semibold text-[var(--tv-text-secondary)] flex items-center space-x-1.5 cursor-pointer shadow-sm transition-colors shrink-0"
                 title={t('home.lanModalTitle')}
               >
                 <TvQrIcon className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
@@ -717,7 +707,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => setIsChannelJumpOpen(true)}
-                className="tv-focusable px-3 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-[#131722] border border-white/10 hover:border-white/30 text-xs font-semibold text-zinc-300 flex items-center space-x-1.5 cursor-pointer shadow-sm transition-colors shrink-0"
+                className="tv-focusable px-3 py-1.5 lg:px-3.5 lg:py-2 rounded-full bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] hover:border-[var(--tv-border-hover)] text-xs font-semibold text-[var(--tv-text-secondary)] flex items-center space-x-1.5 cursor-pointer shadow-sm transition-colors shrink-0"
                 title={t('home.channelJumpSubtitle')}
               >
                 <Hash className="w-3.5 h-3.5 text-[var(--tv-accent)] shrink-0" />
@@ -974,11 +964,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                 type="button"
                 onClick={handleExecuteJump}
                 disabled={!matchedChannel}
-                className={`tv-focusable flex-1 py-2.5 rounded-xl font-bold text-sm text-black flex items-center justify-center space-x-2 transition-all ${
-                  matchedChannel
+                className={`tv-focusable flex-1 py-2.5 rounded-xl font-bold text-sm text-black flex items-center justify-center space-x-2 transition-all ${matchedChannel
                     ? 'opacity-100 cursor-pointer shadow-lg'
                     : 'opacity-40 cursor-not-allowed'
-                }`}
+                  }`}
                 style={{
                   backgroundColor: 'var(--tv-accent)',
                   boxShadow: matchedChannel ? '0 2px 10px var(--tv-accent-glow)' : 'none',
@@ -1070,18 +1059,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-3xl bg-[#0e111a] border border-white/15 p-5 shadow-2xl space-y-3"
+            className="w-full max-w-4xl rounded-3xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] text-[var(--tv-text-primary)] p-5 sm:p-6 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between px-1">
-              <div className="flex items-center space-x-2">
+              <div className="flex items-center space-x-2.5">
                 <TvQrIcon className="w-5 h-5 text-[var(--tv-accent)]" />
-                <h3 className="text-base font-black text-white">{t('home.lanModalTitle')}</h3>
+                <h3 className="text-lg font-black text-[var(--tv-text-primary)]">{t('home.lanModalTitle')}</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsLanModalOpen(false)}
                 aria-label={t('common.close')}
-                className="tv-focusable p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white cursor-pointer"
+                className="tv-focusable p-2 rounded-full bg-[var(--tv-bg-elevated)] hover:bg-white/20 text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>

@@ -12,8 +12,9 @@ import { NumberOverlay } from './NumberOverlay';
 import { SleepTimerOverlay } from './SleepTimerOverlay';
 import { PinEntryModal } from '../Common/PinEntryModal';
 import { ChannelLogo } from '../Common/ChannelLogo';
+import { useToast } from '../Common/TvToastContext';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
-import { AlertCircle, Radio, RefreshCw } from 'lucide-react';
+import { AlertCircle, ArrowRightLeft, Clock, Play, Radio, RefreshCw } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 
 const EMPTY_UNLOCKED_GROUPS: ReadonlySet<string> = new Set();
@@ -71,7 +72,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onSetSleepTimer,
   onCancelSleepTimer,
 }) => {
-  const { t } = useTranslation();
+  const { t, formatTime } = useTranslation();
+  const { showToast } = useToast();
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
   const videoRef = useRef<HTMLVideoElement>(null);
   const engineRef = useRef<PlaybackEngine | null>(null);
 
@@ -97,14 +101,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
   const [isAudioModalOpen, setIsAudioModalOpen] = useState(false);
   const [isQuickPickerOpen, setIsQuickPickerOpen] = useState(false);
-  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
   // Timers & Throttling
   const numberTimeoutRef = useRef<any>(null);
   const osdTimerRef = useRef<any>(null);
   const zapBannerTimerRef = useRef<any>(null);
   const suppressNextOsdOnZapRef = useRef<boolean>(false);
-  const recoveryTimerRef = useRef<any>(null);
   const lastTimeUpdateRef = useRef<number>(0);
   const lastRoundedSecRef = useRef<number>(-1);
   const lastRoundedDurRef = useRef<number>(-1);
@@ -218,6 +220,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
 
   const isAudioChannel = useMemo(() => isRadioStreamChannel(channel), [channel]);
+  const isJsonPortalChannel = useMemo(
+    () => playlists?.some((p) => p.id === channel.sourceId && p.type === 'json_api') ?? false,
+    [playlists, channel.sourceId]
+  );
+  const backupChannel = useMemo(
+    () => JsonPortalService.findBackupChannel(channel, channels),
+    [channel, channels]
+  );
+  const [isRefreshingOfflineSource, setIsRefreshingOfflineSource] = useState(false);
+  const primaryRecoveryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [streamClockStr, setStreamClockStr] = useState(() =>
+    formatTime(new Date(), { hour: '2-digit', minute: '2-digit' })
+  );
+
+  useEffect(() => {
+    if (settings.showStreamClock === false) return;
+    const updateClock = () => {
+      setStreamClockStr(formatTime(new Date(), { hour: '2-digit', minute: '2-digit' }));
+    };
+    updateClock();
+    const timer = setInterval(updateClock, 15000);
+    return () => clearInterval(timer);
+  }, [settings.showStreamClock, formatTime]);
 
   // Keep latest streamUrl, effectiveHeaders & refresh refs for engine-config re-init without extra recreations
   initialUrlRef.current = channel.streamUrl;
@@ -248,9 +273,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setSubtitleTracks(sTracks);
         },
         onAutoRecoveryAttempt: (attempt, max, action) => {
-          setRecoveryNotice(t('player.watchdogToast', { attempt, max, action }));
-          clearTimeout(recoveryTimerRef.current);
-          recoveryTimerRef.current = setTimeout(() => setRecoveryNotice(null), 4000);
+          showToastRef.current(t('player.watchdogToast', { attempt, max, action }), {
+            variant: 'info',
+            placement: 'top',
+            durationMs: 3800,
+          });
         },
         onSignedTokenExpired: async () => {
           const seqAtRefresh = zapSeqRef.current;
@@ -259,9 +286,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             return false;
           }
           refreshedTokenForChannelRef.current = curCh.id;
-          setRecoveryNotice('Refreshing expired portal stream token…');
-          clearTimeout(recoveryTimerRef.current);
-          recoveryTimerRef.current = setTimeout(() => setRecoveryNotice(null), 4000);
+          showToastRef.current('Refreshing expired portal stream token…', {
+            variant: 'info',
+            placement: 'top',
+            durationMs: 3800,
+          });
 
           const refreshedCh = await refreshFn(curCh.sourceId, curCh.id);
           if (seqAtRefresh !== zapSeqRef.current) {
@@ -361,7 +390,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       clearTimeout(osdTimerRef.current);
       clearTimeout(zapBannerTimerRef.current);
       clearTimeout(numberTimeoutRef.current);
-      clearTimeout(recoveryTimerRef.current);
     };
   }, []);
 
@@ -403,6 +431,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       hideZapBanner();
     }
   }, [isQuickPickerOpen, isInfoModalOpen, isPinModalOpen, isCurrentChannelLocked, hideZapBanner]);
+
+  // Auto-focus primary recovery button when an offline or error banner is shown
+  useEffect(() => {
+    if (
+      (status === 'offline' || status === 'error') &&
+      !isQuickPickerOpen &&
+      !isPinModalOpen &&
+      !isInfoModalOpen &&
+      !isAudioModalOpen
+    ) {
+      requestAnimationFrame(() => {
+        primaryRecoveryBtnRef.current?.focus();
+      });
+    }
+  }, [status, isQuickPickerOpen, isPinModalOpen, isInfoModalOpen, isAudioModalOpen]);
 
   // Channel direct jump logic (with hard 18+ ParentalService gate)
   const handleNumberInput = useCallback(
@@ -776,31 +819,88 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {status === 'offline' && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-8 left-1/2 -translate-x-1/2 z-40 px-5 py-3.5 rounded-2xl bg-[#120e07]/95 border border-amber-500/40 text-white flex items-center space-x-3.5 shadow-2xl max-w-[90vw]"
+          className="absolute top-8 left-1/2 -translate-x-1/2 z-40 w-[min(44rem,92vw)] px-5 py-4 rounded-2xl bg-[#120e07]/95 border border-amber-500/40 text-white flex flex-col gap-3 shadow-2xl"
         >
-          <Radio className="w-5 h-5 text-amber-400 shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-extrabold text-amber-300 truncate">
-              {t('player.offlineSignalTitle')}
-            </div>
-            <div className="text-xs text-white/75 truncate">
-              {t('player.offlineSignalDesc', {
-                pattern: errorMessage || 'Offline',
-              })}
+          <div className="flex items-start space-x-3 min-w-0">
+            <Radio className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-extrabold text-amber-300 truncate">
+                {t('player.offlineSignalTitle')}
+              </div>
+              <div className="text-xs text-white/75 leading-snug break-words">
+                {t('player.offlineSignalDesc', {
+                  pattern: errorMessage || 'Offline',
+                })}
+              </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              engineRef.current?.loadStream(channel.streamUrl, undefined, effectiveHeaders, {
-                isAudioOnly: isAudioChannel,
-              })
-            }
-            className="tv-focusable px-3.5 py-1.5 rounded-full bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{t('common.retry')}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {backupChannel && (
+              <button
+                ref={primaryRecoveryBtnRef}
+                type="button"
+                onClick={() => onChannelChange(backupChannel)}
+                className="tv-focusable max-w-full px-3.5 py-1.5 rounded-full bg-emerald-400 hover:bg-emerald-300 text-black text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-[16rem]">Backup: {backupChannel.name}</span>
+              </button>
+            )}
+            {isJsonPortalChannel && channel.sourceId && onRefreshSource && (
+              <button
+                type="button"
+                disabled={isRefreshingOfflineSource}
+                onClick={async () => {
+                  if (!channel.sourceId || !onRefreshSource || isRefreshingOfflineSource) return;
+                  setIsRefreshingOfflineSource(true);
+                  try {
+                    const refreshed = await onRefreshSource(channel.sourceId, channel.id);
+                    if (refreshed && refreshed.streamUrl === channel.streamUrl) {
+                      const refreshedHeaders = JsonPortalService.resolveEffectiveChannelHeaders(
+                        refreshed,
+                        playlists
+                      );
+                      engineRef.current?.loadStream(refreshed.streamUrl, undefined, refreshedHeaders, {
+                        isAudioOnly: isAudioChannel,
+                      });
+                    }
+                  } finally {
+                    setIsRefreshingOfflineSource(false);
+                  }
+                }}
+                className="tv-focusable px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingOfflineSource ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingOfflineSource ? 'Refreshing...' : 'Refresh Portal'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                engineRef.current?.loadStream(channel.streamUrl, undefined, effectiveHeaders, {
+                  isAudioOnly: isAudioChannel,
+                  ignoreOfflinePlaceholders: true,
+                })
+              }
+              className="tv-focusable px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>Play Anyway</span>
+            </button>
+            <button
+              ref={!backupChannel ? primaryRecoveryBtnRef : undefined}
+              type="button"
+              onClick={() =>
+                engineRef.current?.loadStream(channel.streamUrl, undefined, effectiveHeaders, {
+                  isAudioOnly: isAudioChannel,
+                })
+              }
+              className="tv-focusable px-3.5 py-1.5 rounded-full bg-amber-400 hover:bg-amber-300 text-black text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{t('common.retry')}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -808,27 +908,71 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {status === 'error' && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-8 left-1/2 -translate-x-1/2 z-40 px-5 py-3.5 rounded-2xl bg-[#14090b]/95 border border-rose-500/40 text-white flex items-center space-x-3.5 shadow-2xl max-w-[90vw]"
+          className="absolute top-8 left-1/2 -translate-x-1/2 z-40 w-[min(44rem,92vw)] px-5 py-4 rounded-2xl bg-[#14090b]/95 border border-rose-500/40 text-white flex flex-col gap-3 shadow-2xl"
         >
-          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-extrabold truncate">{t('player.playbackErrorTitle')}</div>
-            <div className="text-xs text-rose-200/85 truncate">
-              {errorMessage || t('player.playbackErrorFallback')}
+          <div className="flex items-start space-x-3 min-w-0">
+            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-extrabold truncate">{t('player.playbackErrorTitle')}</div>
+              <div className="text-xs text-rose-200/85 leading-snug break-words">
+                {errorMessage || t('player.playbackErrorFallback')}
+              </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              engineRef.current?.loadStream(channel.streamUrl, undefined, effectiveHeaders, {
-                isAudioOnly: isAudioChannel,
-              })
-            }
-            className="tv-focusable px-3.5 py-1.5 rounded-full bg-rose-500 hover:bg-rose-400 text-black text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{t('common.retry')}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {backupChannel && (
+              <button
+                ref={primaryRecoveryBtnRef}
+                type="button"
+                onClick={() => onChannelChange(backupChannel)}
+                className="tv-focusable max-w-full px-3.5 py-1.5 rounded-full bg-emerald-400 hover:bg-emerald-300 text-black text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-[16rem]">Backup: {backupChannel.name}</span>
+              </button>
+            )}
+            {isJsonPortalChannel && channel.sourceId && onRefreshSource && (
+              <button
+                type="button"
+                disabled={isRefreshingOfflineSource}
+                onClick={async () => {
+                  if (!channel.sourceId || !onRefreshSource || isRefreshingOfflineSource) return;
+                  setIsRefreshingOfflineSource(true);
+                  try {
+                    const refreshed = await onRefreshSource(channel.sourceId, channel.id);
+                    if (refreshed && refreshed.streamUrl === channel.streamUrl) {
+                      const refreshedHeaders = JsonPortalService.resolveEffectiveChannelHeaders(
+                        refreshed,
+                        playlists
+                      );
+                      engineRef.current?.loadStream(refreshed.streamUrl, undefined, refreshedHeaders, {
+                        isAudioOnly: isAudioChannel,
+                      });
+                    }
+                  } finally {
+                    setIsRefreshingOfflineSource(false);
+                  }
+                }}
+                className="tv-focusable px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-50 text-white text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingOfflineSource ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingOfflineSource ? 'Refreshing...' : 'Refresh Portal'}</span>
+              </button>
+            )}
+            <button
+              ref={!backupChannel ? primaryRecoveryBtnRef : undefined}
+              type="button"
+              onClick={() =>
+                engineRef.current?.loadStream(channel.streamUrl, undefined, effectiveHeaders, {
+                  isAudioOnly: isAudioChannel,
+                })
+              }
+              className="tv-focusable px-3.5 py-1.5 rounded-full bg-rose-500 hover:bg-rose-400 text-black text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{t('common.retry')}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -864,14 +1008,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         )}
 
-      {/* Watchdog Auto Recovery Toast (Zero Backdrop Blur, Calm Surface) */}
-      {recoveryNotice && (
-        <div
-          className="absolute top-8 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full border border-white/15 bg-[#090d16]/95 text-xs font-semibold text-white/90 shadow-xl pointer-events-none"
-        >
-          {recoveryNotice}
-        </div>
-      )}
+      {/* Always-On Corner Clock While Streaming (Shown only after menus, banners, and loading indicators hide) */}
+      {settings.showStreamClock !== false &&
+        (status === 'playing' || status === 'paused') &&
+        !isCurrentChannelLocked &&
+        !isOsdVisible &&
+        !isQuickPickerOpen &&
+        !isInfoModalOpen &&
+        !isAudioModalOpen &&
+        !isPinModalOpen &&
+        !isZapBannerVisible &&
+        !numberBuffer && (() => {
+          const pos = settings.streamClockPosition || 'top-right';
+          const posClasses =
+            pos === 'top-left'
+              ? sleepTimerRemainingSec && sleepTimerRemainingSec > 0
+                ? 'top-20 left-8'
+                : 'top-7 left-8'
+              : pos === 'bottom-right'
+              ? 'bottom-7 right-8'
+              : pos === 'bottom-left'
+              ? 'bottom-7 left-8'
+              : 'top-7 right-8';
+          return (
+            <div
+              aria-hidden="true"
+              className={`absolute ${posClasses} z-30 pointer-events-none select-none px-3.5 py-2 rounded-2xl bg-[var(--tv-bg-elevated)]/90 border border-[var(--tv-border)] text-[var(--tv-text-primary)] shadow-xl flex items-center space-x-2 font-mono`}
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+              <Clock className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
+              <span className="text-base sm:text-lg font-black tracking-wider leading-none">
+                {streamClockStr}
+              </span>
+            </div>
+          );
+        })()}
 
       {/* Direct Channel Number Overlay (masks locked 18+ channel names) */}
       <NumberOverlay

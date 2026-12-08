@@ -163,6 +163,7 @@ export class PlaybackEngine {
   private recoveryAttempts = 0;
   private hasRetriedTransient = false;
   private hasRetriedAudioPath = false;
+  private hasRetriedProxyBypass = false;
   private attemptedEngines: Set<'native' | 'hls' | 'mpegts' | 'shaka'> = new Set();
   private isDestroyed = false;
   private loadSeq = 0;
@@ -265,6 +266,7 @@ export class PlaybackEngine {
       isAudioOnly?: boolean;
       preserveTransientState?: boolean;
       preserveRecoveryAttempts?: boolean;
+      ignoreOfflinePlaceholders?: boolean;
     }
   ) {
     if (!this.video || this.isDestroyed) return;
@@ -293,6 +295,7 @@ export class PlaybackEngine {
       this.attemptedEngines.clear();
       this.hasRetriedTransient = false;
       this.hasRetriedAudioPath = false;
+      this.hasRetriedProxyBypass = false;
     }
 
     // Cleanly tear down active MSE / HTML5 pipeline and abort in-flight network requests
@@ -307,13 +310,15 @@ export class PlaybackEngine {
     this.currentUrl = sanitizedUrl;
 
     // 1. Zero-latency local check against offline placeholder segment names (e.g., SINJALIMUNGON.ts)
-    const lowerCheckUrl = sanitizedUrl.toLowerCase();
-    const matchedOffline = (transport.offlinePlaceholderPatterns || []).find(
-      (pat) => pat && lowerCheckUrl.includes(pat.toLowerCase())
-    );
-    if (matchedOffline) {
-      this.callbacks.onStatusChange?.('offline', matchedOffline);
-      return;
+    if (!streamMeta?.ignoreOfflinePlaceholders) {
+      const lowerCheckUrl = sanitizedUrl.toLowerCase();
+      const matchedOffline = (transport.offlinePlaceholderPatterns || []).find(
+        (pat) => pat && lowerCheckUrl.includes(pat.toLowerCase())
+      );
+      if (matchedOffline) {
+        this.callbacks.onStatusChange?.('offline', matchedOffline);
+        return;
+      }
     }
 
     // 2. Validate URL protocol scheme & Cleartext HTTP policy
@@ -346,6 +351,7 @@ export class PlaybackEngine {
     try {
       resolvedUrl = await DnsService.resolveStreamUrl(sanitizedUrl, effectiveHeaders, {
         isAudioOnly,
+        ignoreOfflinePlaceholders: streamMeta?.ignoreOfflinePlaceholders,
       });
     } catch {
       resolvedUrl = sanitizedUrl;
@@ -554,11 +560,16 @@ export class PlaybackEngine {
 
       const mpegts = cachedMpegts;
       if (mpegts && mpegts.isSupported()) {
+        // Resolve relative proxy paths to absolute URLs because mpegts.js runs fetch() inside a blob: Web Worker
+        const absoluteUrl =
+          typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+            ? new URL(url, window.location.origin).toString()
+            : url;
         this.mpegtsPlayer = mpegts.createPlayer(
           {
             type: 'mse',
             isLive: true,
-            url: url,
+            url: absoluteUrl,
           },
           {
             enableWorker: true,
@@ -771,6 +782,13 @@ export class PlaybackEngine {
             );
             return;
           }
+          if (st === 502) {
+            const detail = diag.error ? ` (${diag.error})` : '';
+            this.handleWatchdogFailure(
+              `HTTP 502: Upstream gateway/stream server unreachable${detail}.`
+            );
+            return;
+          }
           if (st === 520 || st === 521 || st === 522 || st === 523 || st === 524) {
             this.handleWatchdogFailure(
               `HTTP ${st}: Upstream broadcast origin server is currently offline.`
@@ -825,6 +843,40 @@ export class PlaybackEngine {
         }
         this.handleWatchdogFailure(reason);
         return;
+      }
+
+      // If direct playback failed (e.g. Xtream server blocks WebOS User-Agent or file:// CORS blocks MSE),
+      // immediately retry through the local proxy (127.0.0.1:8080) with TiviMate UA + CORS headers
+      if (
+        !this.currentProxySid &&
+        !this.currentUrl.includes('/api/dns/proxy') &&
+        !this.hasRetriedProxyBypass
+      ) {
+        this.hasRetriedProxyBypass = true;
+        try {
+          const bypassUrl = await DnsService.getBypassStreamUrl(
+            this.currentUrl,
+            1,
+            this.currentStreamHeaders
+          );
+          if (seqAtFallback !== this.loadSeq || this.isDestroyed) return;
+          if (bypassUrl && bypassUrl !== this.currentUrl) {
+            const canNative = supportsNativeHlsPlayback(this.video);
+            const nextEngine = this.currentIsAudioOnly
+              ? 'native'
+              : canNative
+              ? 'native'
+              : 'hls';
+            void this.loadStream(bypassUrl, nextEngine, this.currentStreamHeaders, {
+              isAudioOnly: this.currentIsAudioOnly,
+              preserveTransientState: true,
+              preserveRecoveryAttempts: true,
+            });
+            return;
+          }
+        } catch {
+          // Fall through to engine fallback
+        }
       }
 
       if (
@@ -956,10 +1008,11 @@ export class PlaybackEngine {
     } else if (this.recoveryAttempts === 2) {
       // Step 2: Engine hot-swap + Anti-ISP-Block DNS Proxy bypass (never swap to unsupported Native HTML5)
       const canNative = supportsNativeHlsPlayback(this.video);
+      const isAlreadyProxied = urlAtRecovery.includes('/api/dns/proxy');
       const nextEngine: 'native' | 'hls' | 'mpegts' = audioOnlyAtRecovery
         ? 'native'
         : this.activeEngineName === 'Native HTML5'
-        ? 'hls'
+        ? (canNative && !isAlreadyProxied ? 'native' : 'hls')
         : this.activeEngineName === 'hls.js'
         ? (canNative ? 'native' : 'hls')
         : (canNative ? 'native' : 'mpegts');

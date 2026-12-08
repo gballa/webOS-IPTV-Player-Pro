@@ -60,18 +60,18 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
     };
 
     return (
-      <div className="rounded-2xl bg-[#131722] border border-white/12 p-5 sm:p-6 space-y-4">
+      <div className="rounded-2xl bg-[var(--tv-bg-elevated)] border border-[var(--tv-border)] p-5 sm:p-6 space-y-5 text-[var(--tv-text-primary)]">
         {/* Top Header + Honest Live Status Pill */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[var(--tv-border)]">
           <div className="flex items-center space-x-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] flex items-center justify-center text-[var(--tv-accent)] shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] flex items-center justify-center text-[var(--tv-accent)] shrink-0">
               <Smartphone className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h4 className="text-base sm:text-lg font-black text-white truncate">
+              <h4 className="text-base sm:text-lg font-black text-[var(--tv-text-primary)] truncate">
                 Phone QR Setup & Playlist Editor
               </h4>
-              <p className="text-xs text-zinc-400 truncate">
+              <p className="text-xs text-[var(--tv-text-secondary)] truncate">
                 Add new playlists or edit existing TV playlists using your phone keyboard
               </p>
             </div>
@@ -79,19 +79,19 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
 
           <div className="flex items-center space-x-2 shrink-0">
             {loading ? (
-              <span className="px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-bold text-zinc-300 flex items-center space-x-2">
+              <span className="px-3.5 py-1.5 rounded-full bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] text-xs font-bold text-[var(--tv-text-secondary)] flex items-center space-x-2">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--tv-accent)]" />
                 <span>Checking Wi-Fi…</span>
               </span>
             ) : isOnlineWithLanIp ? (
-              <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-xs font-bold text-emerald-300 flex items-center space-x-2">
+              <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-xs font-bold text-emerald-300 flex items-center space-x-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 <span>
                   Online · {session?.localIp}:{session?.port}
                 </span>
               </span>
             ) : (
-              <span className="px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-xs font-bold text-amber-300 flex items-center space-x-2">
+              <span className="px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-xs font-bold text-amber-300 flex items-center space-x-2">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
                 <span>Wi-Fi IP Not Detected</span>
               </span>
@@ -101,20 +101,20 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
 
         {/* Main Body: QR Code + 3-Step Visual Guide */}
         {isOnlineWithLanIp ? (
-          <div className="flex flex-col md:flex-row items-center md:items-start gap-6">
+          <div className="flex flex-col md:flex-row items-center md:items-stretch gap-6">
             {/* Left: Scannable Auto-Pairing QR + PIN */}
-            <div className="flex flex-col items-center space-y-2.5 shrink-0">
+            <div className="flex flex-col items-center justify-center space-y-3 p-4 rounded-2xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] shrink-0">
               <div className="p-3 bg-white rounded-2xl shadow-xl">
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
                     alt="Scan with smartphone camera"
-                    className={compact ? 'w-36 h-36' : 'w-44 h-44'}
+                    className={compact ? 'w-40 h-40' : 'w-44 h-44'}
                   />
                 ) : (
                   <div
                     className={`${
-                      compact ? 'w-36 h-36' : 'w-44 h-44'
+                      compact ? 'w-40 h-40' : 'w-44 h-44'
                     } flex items-center justify-center text-zinc-500 text-xs`}
                   >
                     QR…
@@ -122,15 +122,15 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
                 )}
               </div>
 
-              <div className="flex items-center space-x-2">
-                <span className="px-3 py-1 rounded-lg bg-[#0b0e17] border border-white/15 font-mono text-xs font-black text-white flex items-center space-x-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-[var(--tv-accent)]" />
-                  <span>PIN: {session?.pin}</span>
+              <div className="flex items-center space-x-2 w-full justify-center">
+                <span className="px-3.5 py-1.5 rounded-xl bg-[var(--tv-bg-elevated)] border border-[var(--tv-border)] font-mono text-sm font-black tracking-widest text-[var(--tv-text-primary)] flex items-center space-x-2">
+                  <KeyRound className="w-4 h-4 text-[var(--tv-accent)]" />
+                  <span>{session?.pin}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => refreshSession(true)}
-                  className="tv-focusable px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-zinc-200 cursor-pointer"
+                  className="tv-focusable px-3 py-1.5 rounded-xl bg-[var(--tv-bg-elevated)] hover:bg-white/15 border border-[var(--tv-border)] text-xs font-bold text-[var(--tv-text-primary)] cursor-pointer"
                   title="Generate a new 4-digit pairing PIN"
                 >
                   New PIN
@@ -138,52 +138,49 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
               </div>
             </div>
 
-            {/* Right: Clear 3-Step Instructions + Manual URL */}
-            <div className="flex-1 min-w-0 space-y-3.5 w-full">
-              <div className="space-y-2 text-xs sm:text-sm text-zinc-200">
-                <div className="flex items-start space-x-2.5">
-                  <span className="w-5 h-5 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
+            {/* Right: Clear 3-Step Instructions + Full Manual URL */}
+            <div className="flex-1 min-w-0 flex flex-col justify-between space-y-3.5 w-full">
+              <div className="space-y-2.5 text-sm text-[var(--tv-text-secondary)]">
+                <div className="flex items-start space-x-3">
+                  <span className="w-6 h-6 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
                     1
                   </span>
                   <span>
-                    Connect your smartphone to the <strong>same Wi-Fi network</strong> as this
-                    screen.
+                    Connect your phone to the <strong className="text-[var(--tv-text-primary)]">same Wi-Fi</strong> as this TV.
                   </span>
                 </div>
-                <div className="flex items-start space-x-2.5">
-                  <span className="w-5 h-5 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
+                <div className="flex items-start space-x-3">
+                  <span className="w-6 h-6 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
                     2
                   </span>
                   <span>
-                    Point your <strong>phone camera</strong> at the QR code (pairs automatically —
-                    no PIN typing needed).
+                    Scan the <strong className="text-[var(--tv-text-primary)]">QR code</strong> with your phone camera to pair automatically.
                   </span>
                 </div>
-                <div className="flex items-start space-x-2.5">
-                  <span className="w-5 h-5 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
+                <div className="flex items-start space-x-3">
+                  <span className="w-6 h-6 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
                     3
                   </span>
                   <span>
-                    Paste Xtream, M3U, or JSON Portal details — or tap <strong>TV Playlists</strong>{' '}
-                    on your phone to edit existing playlists. Your TV updates automatically!
+                    Add or edit <strong className="text-[var(--tv-text-primary)]">Xtream, M3U, or JSON Portal</strong> lists on your phone — TV syncs automatically.
                   </span>
                 </div>
               </div>
 
-              {/* Manual URL Fallback Box */}
-              <div className="p-3 rounded-xl bg-[#0b0e17] border border-white/12 flex items-center justify-between gap-3">
+              {/* Manual URL Fallback Box (Full Unwrapped URL) */}
+              <div className="p-3.5 rounded-xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] flex items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[0.7rem] uppercase tracking-wider font-bold text-zinc-400">
-                    Or open manually in phone browser (enter PIN {session?.pin}):
+                  <div className="text-xs uppercase tracking-wider font-bold text-[var(--tv-text-muted)]">
+                    Manual browser URL (PIN {session?.pin})
                   </div>
-                  <div className="font-mono text-xs sm:text-sm font-bold text-[var(--tv-accent)] truncate select-all mt-0.5">
+                  <div className="font-mono text-sm font-bold text-[var(--tv-accent)] break-all select-all mt-0.5">
                     {session?.manualUrl}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={handleCopyUrl}
-                  className="tv-focusable px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-bold text-white flex items-center space-x-1.5 shrink-0 cursor-pointer"
+                  className="tv-focusable px-3.5 py-2 rounded-xl bg-[var(--tv-bg-elevated)] hover:bg-white/15 border border-[var(--tv-border)] text-xs font-bold text-[var(--tv-text-primary)] flex items-center space-x-1.5 shrink-0 cursor-pointer"
                 >
                   {copied ? (
                     <>
@@ -200,10 +197,10 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
               </div>
 
               {/* Live Sync Status Bar */}
-              <div className="px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2 text-xs">
+              <div className="px-3.5 py-2.5 rounded-xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center space-x-2 min-w-0">
                   <Wifi className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="text-zinc-200 font-semibold truncate">
+                  <span className="text-[var(--tv-text-primary)] font-semibold leading-snug">
                     {liveNotice
                       ? liveNotice
                       : session && session.activePhoneCount > 0
@@ -214,7 +211,7 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
                 <button
                   type="button"
                   onClick={() => refreshSession(false)}
-                  className="tv-focusable p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white shrink-0 cursor-pointer"
+                  className="tv-focusable p-1.5 rounded-lg hover:bg-white/10 text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] shrink-0 cursor-pointer"
                   title="Refresh connection status"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />

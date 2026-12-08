@@ -755,6 +755,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const contentPaneRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (contentPaneRef.current) {
+      contentPaneRef.current.scrollTop = 0;
+    }
+    const raf = requestAnimationFrame(() => {
+      if (contentPaneRef.current) {
+        contentPaneRef.current.scrollTop = 0;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeSection]);
 
   const NAV_ITEMS = [
     { id: 'sources' as const, labelKey: 'settings.navSources' as const, icon: TvPlaylistsIcon },
@@ -769,11 +782,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   ];
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-[#0b0d14]">
+    <div className="flex-1 flex min-h-0 h-full overflow-hidden bg-[var(--tv-bg-primary)]">
       {/* Settings Left 10-Foot TV Navigation Sidebar (unified 22% width matching Live TV & VOD) */}
       <div
         data-tv-pane="sidebar"
-        className="w-[22%] min-w-[15.5rem] max-w-[20rem] bg-[#0e111a] border-r border-white/10 flex flex-col justify-between shrink-0 overflow-hidden"
+        className="w-[22%] min-w-[15.5rem] max-w-[20rem] bg-[var(--tv-bg-surface)] border-r border-[var(--tv-border)] flex flex-col justify-between shrink-0 min-h-0 overflow-hidden"
       >
         <div className="flex-1 flex flex-col min-h-0">
           {/* Header & Back to Home Button */}
@@ -839,8 +852,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Settings Content Area */}
       <div
+        ref={contentPaneRef}
         data-tv-pane="content"
-        className="flex-1 p-6 sm:p-8 overflow-y-auto bg-[#0b0d14]"
+        className="flex-1 min-h-0 p-6 sm:p-8 overflow-y-auto bg-[var(--tv-bg-primary)]"
       >
         {/* Section 1: Playlist Sources */}
         {activeSection === 'sources' && (
@@ -1902,17 +1916,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         StorageService.saveSettings(updated);
                         document.documentElement.setAttribute('data-theme', th.id);
                       }}
-                      className={`tv-focusable p-4 rounded-xl border text-left cursor-pointer transition-all ${
+                      className={`tv-focusable p-4 rounded-xl border text-left cursor-pointer transition-all flex flex-col justify-between ${
                         isSelected
                           ? 'border-[var(--tv-accent)] bg-[var(--tv-accent-subtle)]'
-                          : 'border-white/10 bg-[#1b2030] hover:bg-white/10'
+                          : 'border-[var(--tv-border)] bg-[var(--tv-bg-elevated)] hover:bg-white/10'
                       }`}
                     >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-base font-black text-white truncate">{th.label}</span>
-                        {isSelected && <Check className="w-5 h-5 text-[var(--tv-accent)] stroke-[3] shrink-0" />}
+                      <div>
+                        <div className="flex items-start justify-between gap-2 mb-1">
+                          <span className="text-base font-black text-[var(--tv-text-primary)] leading-snug">{th.label}</span>
+                          {isSelected && <Check className="w-5 h-5 text-[var(--tv-accent)] stroke-[3] shrink-0 mt-0.5" />}
+                        </div>
+                        <p className="text-xs text-[var(--tv-text-secondary)] font-medium mb-3 leading-snug">{th.desc}</p>
                       </div>
-                      <p className="text-xs text-zinc-300 font-medium mb-2">{th.desc}</p>
                       <div
                         className="h-8 rounded-lg flex items-center px-3 space-x-2 border"
                         style={{ backgroundColor: th.bg, borderColor: th.border }}
@@ -2500,8 +2516,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </SettingCard>
 
-            {/* Live Preview & Recovery Retries */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Live Preview & Watchdog Recovery */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <SettingCard title={t('settings.playback.previewCardTitle')}>
                 <SettingToggle
                   title={t('settings.playback.previewToggleLabel')}
@@ -2516,11 +2532,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </SettingCard>
 
               <SettingCard title={t('settings.playback.watchdogCardTitle')}>
-                <div className="space-y-2">
-                  <span className="text-xs text-zinc-300 font-medium block">
+                <div className="space-y-3">
+                  <span className="text-xs sm:text-sm text-zinc-300 font-medium block leading-snug">
                     {t('settings.playback.watchdogLabel')}
                   </span>
-                  <div className="flex items-center space-x-2">
+                  <div className="grid grid-cols-3 gap-2">
                     {[1, 3, 5].map((cnt) => (
                       <button
                         key={cnt}
@@ -2530,10 +2546,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           onUpdateSettings(updated);
                           StorageService.saveSettings(updated);
                         }}
-                        className={`tv-focusable flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all text-center border ${
+                        className={`tv-focusable py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all text-center border whitespace-nowrap cursor-pointer ${
                           settings.autoRecoveryRetries === cnt
-                            ? 'bg-[var(--tv-accent)] text-black border-white'
-                            : 'bg-[#1b2030] text-zinc-300 border-white/10 hover:bg-white/15'
+                            ? 'bg-[var(--tv-accent)] text-black border-white font-black'
+                            : 'bg-[#1b2030] text-zinc-200 border-white/10 hover:bg-white/15'
                         }`}
                       >
                         {t('settings.playback.retriesOption', { count: cnt })}
@@ -2543,6 +2559,62 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </SettingCard>
             </div>
+
+            {/* Stream Corner Clock (Full-width comfortable layout) */}
+            <SettingCard
+              title="Stream Corner Clock"
+              description="Display a compact live clock in the corner once player menus and status indicators hide"
+            >
+              <div className="space-y-4">
+                <SettingToggle
+                  title="Always Show Time While Streaming"
+                  description="Automatically appears when OSD, menus, and loading indicators are hidden"
+                  checked={settings.showStreamClock !== false}
+                  onChange={(checked) => {
+                    const updated = { ...settings, showStreamClock: checked };
+                    onUpdateSettings(updated);
+                    StorageService.saveSettings(updated);
+                  }}
+                />
+                {settings.showStreamClock !== false && (
+                  <div className="pt-2 space-y-2.5">
+                    <div className="text-xs sm:text-sm font-bold text-zinc-300 uppercase tracking-wider">
+                      Clock Corner Position
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {(
+                        [
+                          { id: 'top-right', label: 'Top Right' },
+                          { id: 'top-left', label: 'Top Left' },
+                          { id: 'bottom-right', label: 'Bottom Right' },
+                          { id: 'bottom-left', label: 'Bottom Left' },
+                        ] as const
+                      ).map((pos) => {
+                        const active = (settings.streamClockPosition || 'top-right') === pos.id;
+                        return (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            onClick={() => {
+                              const updated = { ...settings, streamClockPosition: pos.id };
+                              onUpdateSettings(updated);
+                              StorageService.saveSettings(updated);
+                            }}
+                            className={`tv-focusable px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[var(--tv-accent)] border-white text-black font-black shadow-md'
+                                : 'bg-[#1b2030] border-white/10 text-zinc-200 hover:bg-white/15'
+                            }`}
+                          >
+                            {pos.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </SettingCard>
 
             {/* Sleep Timer */}
             <SettingCard
@@ -2695,7 +2767,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
 
             {/* Active DNS Overview */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
               <SettingStatTile
                 label={t('settings.dns.statPrimary')}
                 value={
@@ -2800,26 +2872,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }`}
                     >
                       <div>
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-sm font-black text-white truncate">{presetName}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                          <span className="text-sm sm:text-base font-black text-white leading-snug">{presetName}</span>
                           <div className="flex items-center space-x-1.5 shrink-0">
                             {bench && bench.latencyMs !== null && (
                               <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-xs font-bold">
                                 {bench.latencyMs} ms
                               </span>
                             )}
-                            <span className="px-2 py-0.5 rounded text-xs font-bold uppercase bg-white/10 text-zinc-300">
+                            <span className="px-2 py-0.5 rounded text-xs font-bold uppercase bg-white/10 text-zinc-300 whitespace-nowrap">
                               {presetBadge}
                             </span>
                           </div>
                         </div>
                         <p className="text-xs text-zinc-300 leading-relaxed mb-2">{presetDesc}</p>
                       </div>
-                      <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs font-mono">
-                        <span className="text-[var(--tv-accent)] font-bold truncate">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs font-mono">
+                        <span className="text-[var(--tv-accent)] font-bold">
                           {t('settings.dns.primaryLabel')} {preset.primaryDns}
                         </span>
-                        <span className="text-zinc-400 truncate">
+                        <span className="text-zinc-400">
                           {t('settings.dns.secondaryLabel')} {preset.secondaryDns}
                         </span>
                       </div>

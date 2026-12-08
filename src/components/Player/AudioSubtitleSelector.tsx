@@ -29,14 +29,14 @@ export const AudioSubtitleSelector: React.FC<AudioSubtitleSelectorProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-y-0 right-0 w-80 z-50 bg-[#0e111a]/98 border-l border-white/15 p-6 flex flex-col shadow-2xl select-none">
-      <div className="flex items-center justify-between pb-4 border-b border-white/10">
-        <h3 className="text-base font-bold text-white flex items-center space-x-2 min-w-0">
+    <div className="fixed inset-y-0 right-0 w-80 z-50 bg-[var(--tv-bg-surface)] border-l border-[var(--tv-border)] p-6 flex flex-col shadow-2xl select-none text-[var(--tv-text-primary)]">
+      <div className="flex items-center justify-between pb-4 border-b border-[var(--tv-border)]">
+        <h3 className="text-base font-bold text-[var(--tv-text-primary)] flex items-center space-x-2 min-w-0">
           <span className="truncate">{t('player.audioAndSubtitles')}</span>
         </h3>
         <button
           onClick={onClose}
-          className="tv-focusable p-1.5 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
+          className="tv-focusable p-1.5 rounded-full hover:bg-white/10 text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] shrink-0"
           title={t('common.close')}
           aria-label={t('common.close')}
         >
@@ -47,13 +47,13 @@ export const AudioSubtitleSelector: React.FC<AudioSubtitleSelectorProps> = ({
       <div className="flex-1 overflow-y-auto py-4 space-y-6">
         {/* Audio Tracks */}
         <div>
-          <div className="flex items-center space-x-2 text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">
-            <Volume2 className="w-4 h-4 text-cyan-400 shrink-0" />
+          <div className="flex items-center space-x-2 text-xs font-semibold text-[var(--tv-text-secondary)] uppercase tracking-wider mb-2">
+            <Volume2 className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
             <span className="truncate">{t('player.audioStream')}</span>
           </div>
           <div className="space-y-1.5">
             {audioTracks.length === 0 ? (
-              <div className="p-3 rounded-xl bg-white/5 text-xs text-zinc-400">
+              <div className="p-3 rounded-xl bg-[var(--tv-bg-elevated)] border border-[var(--tv-border)] text-xs text-[var(--tv-text-secondary)]">
                 {t('player.defaultStereo')}
               </div>
             ) : (
@@ -63,8 +63,8 @@ export const AudioSubtitleSelector: React.FC<AudioSubtitleSelectorProps> = ({
                   onClick={() => onSelectAudio(track.id)}
                   className={`tv-focusable w-full p-3 rounded-xl text-left text-xs font-semibold flex items-center justify-between transition-colors ${
                     track.id === currentAudioId
-                      ? 'bg-cyan-500 text-black'
-                      : 'bg-white/5 hover:bg-white/10 text-zinc-200'
+                      ? 'bg-[var(--tv-accent)] text-black'
+                      : 'bg-[var(--tv-bg-elevated)] hover:bg-white/10 text-[var(--tv-text-primary)]'
                   }`}
                 >
                   <span className="truncate min-w-0 pr-2">{track.name} ({track.lang.toUpperCase()})</span>
@@ -77,8 +77,8 @@ export const AudioSubtitleSelector: React.FC<AudioSubtitleSelectorProps> = ({
 
         {/* Subtitles */}
         <div>
-          <div className="flex items-center space-x-2 text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">
-            <Subtitles className="w-4 h-4 text-cyan-400 shrink-0" />
+          <div className="flex items-center space-x-2 text-xs font-semibold text-[var(--tv-text-secondary)] uppercase tracking-wider mb-2">
+            <Subtitles className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
             <span className="truncate">{t('player.subtitles')}</span>
           </div>
           <div className="space-y-1.5">
@@ -86,8 +86,8 @@ export const AudioSubtitleSelector: React.FC<AudioSubtitleSelectorProps> = ({
               onClick={() => onSelectSubtitle(-1)}
               className={`tv-focusable w-full p-3 rounded-xl text-left text-xs font-semibold flex items-center justify-between transition-colors ${
                 currentSubtitleId === -1
-                  ? 'bg-cyan-500 text-black'
-                  : 'bg-white/5 hover:bg-white/10 text-zinc-200'
+                  ? 'bg-[var(--tv-accent)] text-black'
+                  : 'bg-[var(--tv-bg-elevated)] hover:bg-white/10 text-[var(--tv-text-primary)]'
               }`}
             >
               <span className="truncate min-w-0 pr-2">{t('player.subtitlesOff')}</span>
@@ -99,8 +99,8 @@ export const AudioSubtitleSelector: React.FC<AudioSubtitleSelectorProps> = ({
                 onClick={() => onSelectSubtitle(track.id)}
                 className={`tv-focusable w-full p-3 rounded-xl text-left text-xs font-semibold flex items-center justify-between transition-colors ${
                   track.id === currentSubtitleId
-                    ? 'bg-cyan-500 text-black'
-                    : 'bg-white/5 hover:bg-white/10 text-zinc-200'
+                    ? 'bg-[var(--tv-accent)] text-black'
+                    : 'bg-[var(--tv-bg-elevated)] hover:bg-white/10 text-[var(--tv-text-primary)]'
                 }`}
               >
                 <span className="truncate min-w-0 pr-2">{track.name} ({track.lang.toUpperCase()})</span>

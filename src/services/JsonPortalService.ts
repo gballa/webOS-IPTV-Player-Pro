@@ -671,6 +671,40 @@ export class JsonPortalService {
     return /[?&](?:signature|sig|token|wmsAuthSign|hdnts)=/i.test(urlStr) && /[?&](?:time|exp|expires|cip)=/i.test(urlStr);
   }
 
+  /**
+   * Finds a matching backup/mirror channel (e.g. `(B)`, `(Backup)`, `(KOOL)`) for an offline channel.
+   */
+  static findBackupChannel(current: Channel | null | undefined, allChannels: Channel[]): Channel | undefined {
+    if (!current || !Array.isArray(allChannels) || allChannels.length === 0) return undefined;
+    const normalizeBaseName = (name: string): string =>
+      (name || '')
+        .replace(/\((?:a|b|backup|mirror|kool|hd|fhd|sd|uhd|4k)\)/gi, '')
+        .replace(/\b(?:backup|mirror)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    const targetBase = normalizeBaseName(current.name);
+    if (!targetBase) return undefined;
+
+    const candidates = allChannels.filter(
+      (ch) =>
+        ch.id !== current.id &&
+        ch.streamUrl !== current.streamUrl &&
+        normalizeBaseName(ch.name) === targetBase
+    );
+    if (candidates.length === 0) return undefined;
+
+    const score = (ch: Channel): number => {
+      let s = 0;
+      if (ch.sourceId === current.sourceId) s += 4;
+      if (/\((?:b|backup|kool|mirror)\)/i.test(ch.name)) s += 2;
+      return s;
+    };
+    candidates.sort((a, b) => score(b) - score(a));
+    return candidates[0];
+  }
+
   static isPortalCatalogStale(
     source: PlaylistSource | undefined,
     sourceChannels?: Channel[],
@@ -784,7 +818,18 @@ export class JsonPortalService {
       if (!rawStreamUrl) return;
 
       const { cleanUrl, streamHeaders: pipeHeaders } = this.extractPipeHeadersFromUrl(rawStreamUrl);
-      const sanitizedUrl = this.sanitizeSignedStreamUrl(cleanUrl, true);
+      let resolvedCleanUrl = cleanUrl;
+      if (resolvedCleanUrl && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(resolvedCleanUrl) && config.endpointUrl) {
+        try {
+          resolvedCleanUrl = new URL(
+            this.sanitizeSignedStreamUrl(resolvedCleanUrl, true),
+            this.sanitizeSignedStreamUrl(config.endpointUrl, true)
+          ).toString();
+        } catch {
+          // Keep original string if base URL is invalid
+        }
+      }
+      const sanitizedUrl = this.sanitizeSignedStreamUrl(resolvedCleanUrl, true);
       if (!/^https?:\/\//i.test(sanitizedUrl)) return;
 
       if (!hasEphemeralSignedStreams && this.isEphemeralSignedStreamUrl(sanitizedUrl)) {

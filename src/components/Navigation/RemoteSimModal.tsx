@@ -18,19 +18,19 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85">
-      <div className="bg-[#141419] border border-white/20 rounded-3xl p-6 w-[400px] shadow-2xl relative select-none">
+      <div className="bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] text-[var(--tv-text-primary)] rounded-3xl p-6 w-[400px] shadow-2xl relative select-none">
         {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-white/10">
+        <div className="flex items-center justify-between pb-4 border-b border-[var(--tv-border)]">
           <div className="min-w-0">
-            <h3 className="text-base font-bold text-white flex items-center space-x-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
+            <h3 className="text-base font-bold text-[var(--tv-text-primary)] flex items-center space-x-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-[var(--tv-accent)] shrink-0"></span>
               <span className="truncate">{t('remote.title')}</span>
             </h3>
-            <p className="text-xs text-zinc-400 truncate">{t('remote.subtitle')}</p>
+            <p className="text-xs text-[var(--tv-text-secondary)] truncate">{t('remote.subtitle')}</p>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
+            className="tv-focusable p-1.5 rounded-full hover:bg-white/10 text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -44,19 +44,19 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
               <button
                 key={num}
                 onClick={() => trigger('NUMBER', num)}
-                className="py-2.5 bg-white/5 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-lg text-sm font-bold text-white transition-colors"
+                className="tv-focusable py-2.5 bg-[var(--tv-bg-elevated)] hover:bg-white/15 active:bg-[var(--tv-accent)] active:text-black rounded-lg text-sm font-bold text-[var(--tv-text-primary)] transition-colors"
               >
                 {num}
               </button>
             ))}
-            <div className="flex items-center justify-center text-[10px] text-zinc-500 truncate">{t('remote.info')}</div>
+            <div className="flex items-center justify-center text-xs text-[var(--tv-text-muted)] truncate">{t('remote.info')}</div>
             <button
               onClick={() => trigger('NUMBER', 0)}
-              className="py-2.5 bg-white/5 hover:bg-white/15 active:bg-cyan-500 active:text-black rounded-lg text-sm font-bold text-white transition-colors"
+              className="tv-focusable py-2.5 bg-[var(--tv-bg-elevated)] hover:bg-white/15 active:bg-[var(--tv-accent)] active:text-black rounded-lg text-sm font-bold text-[var(--tv-text-primary)] transition-colors"
             >
               0
             </button>
-            <div className="flex items-center justify-center text-[10px] text-zinc-500 truncate">{t('remote.guide')}</div>
+            <div className="flex items-center justify-center text-xs text-[var(--tv-text-muted)] truncate">{t('remote.guide')}</div>
           </div>
 
           {/* D-Pad Controller */}
@@ -97,7 +97,7 @@ export const RemoteSimModal: React.FC<RemoteSimModalProps> = ({ isOpen, onClose 
             <button
               onClick={() => trigger('ENTER')}
               title={t('remote.okTitle')}
-              className="w-16 h-16 rounded-full bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-black font-extrabold text-sm flex items-center justify-center shadow-lg shadow-cyan-500/30 transition-transform"
+              className="tv-focusable w-16 h-16 rounded-full bg-[var(--tv-accent)] hover:opacity-90 active:scale-95 text-black font-extrabold text-sm flex items-center justify-center shadow-lg transition-transform"
             >
               {t('common.ok')}
             </button>

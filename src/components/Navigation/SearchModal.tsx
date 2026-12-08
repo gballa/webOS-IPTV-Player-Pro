@@ -119,9 +119,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 sm:p-8 select-none">
-      <div className="bg-[#141419] border border-white/20 rounded-3xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl flex flex-col max-h-[85vh]">
+      <div className="bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] text-[var(--tv-text-primary)] rounded-3xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl flex flex-col max-h-[85vh]">
         {/* Search Input Bar with Voice Recognition */}
-        <div className="flex items-center justify-between pb-4 border-b border-white/10 gap-2">
+        <div className="flex items-center justify-between pb-4 border-b border-[var(--tv-border)] gap-2">
           <div className="flex items-center space-x-3 flex-1 min-w-0">
             <TvSearchIcon className="w-5 h-5 sm:w-6 sm:h-6 text-[var(--tv-accent)] shrink-0" />
             <input
@@ -130,7 +130,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               placeholder={voiceState.isListening ? t('search.listeningPlaceholder') : t('search.idlePlaceholder')}
               value={voiceState.isListening && voiceState.interimTranscript ? voiceState.interimTranscript : query}
               onChange={e => setQuery(e.target.value)}
-              className="w-full bg-transparent text-base sm:text-lg font-bold text-white placeholder-zinc-500 focus:outline-none"
+              className="w-full bg-transparent text-base sm:text-lg font-bold text-[var(--tv-text-primary)] placeholder-[var(--tv-text-muted)] focus:outline-none"
             />
           </div>
 

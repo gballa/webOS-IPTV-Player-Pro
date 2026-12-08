@@ -195,6 +195,8 @@ export interface AccentOption {
   description: string;
 }
 
+export type StreamClockPosition = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+
 export interface AppSettings {
   theme: AppTheme; // 'dark' (default), 'oled', 'soft_dark', 'light'
   accentColor: AccentColorId;
@@ -219,6 +221,8 @@ export interface AppSettings {
   lanPort: number;
   activeLanguage: string;
   showLivePreview: boolean;
+  showStreamClock?: boolean;
+  streamClockPosition?: StreamClockPosition;
   radioInterface?: RadioInterfaceStyle;
   radioVisualizerActive?: boolean;
   // Smart DNS & Network Resolver Settings

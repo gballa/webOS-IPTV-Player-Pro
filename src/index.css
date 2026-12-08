@@ -90,6 +90,10 @@ button.flex-col:not(.items-center):not(.items-start):not(.items-end) {
   --tv-text-primary: #ffffff;
   --tv-text-secondary: #dbeafe;
   --tv-text-muted: #94a3b8;
+  --smarters-bg: #000000;
+  --smarters-surface: #07080d;
+  --smarters-elevated: #0f111a;
+  --smarters-border: rgba(255, 255, 255, 0.12);
 }
 
 /* Soft Dark Slate Theme Mode */
@@ -103,6 +107,10 @@ button.flex-col:not(.items-center):not(.items-start):not(.items-end) {
   --tv-text-primary: #ffffff;
   --tv-text-secondary: #cbd5e1;
   --tv-text-muted: #94a3b8;
+  --smarters-bg: #111622;
+  --smarters-surface: #1a2030;
+  --smarters-elevated: #232b40;
+  --smarters-border: rgba(255, 255, 255, 0.14);
 }
 
 /* System-Wide Accent Color Presets */
@@ -189,6 +197,10 @@ button.flex-col:not(.items-center):not(.items-start):not(.items-end) {
   --tv-text-primary: #0f172a;
   --tv-text-secondary: #475569;
   --tv-text-muted: #64748b;
+  --smarters-bg: #eef1f5;
+  --smarters-surface: #ffffff;
+  --smarters-elevated: #f1f5f9;
+  --smarters-border: rgba(15, 23, 42, 0.12);
 }
 
 /* UI Density Modes (Comfortable is the default 10-foot living-room density) */

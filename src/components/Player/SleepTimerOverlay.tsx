@@ -35,19 +35,19 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
 
   return (
     <>
-      {/* Floating Visual Countdown HUD Badge */}
-      <div className="fixed top-7 right-8 z-40 pointer-events-auto">
+      {/* Floating Visual Countdown HUD Badge (Top-Left to avoid colliding with NumberOverlay at Top-Right) */}
+      <div className="fixed top-7 left-8 z-40 pointer-events-auto">
         <button
           onClick={() => setIsOpenMenu(true)}
           className={`tv-focusable flex items-center space-x-2 px-3.5 py-2 rounded-full border shadow-xl transition-all cursor-pointer ${
             isWarning
               ? 'bg-amber-950/90 border-amber-400 text-amber-200 animate-pulse'
-              : 'bg-[#090d16]/90 border-white/14 text-white hover:border-white/30'
+              : 'bg-[var(--tv-bg-elevated)] border-[var(--tv-border)] text-[var(--tv-text-primary)] hover:border-[var(--tv-border-hover)]'
           }`}
           title={t('player.sleepHudTitle')}
         >
           <Moon className={`w-3.5 h-3.5 shrink-0 ${isWarning ? 'text-amber-300' : 'text-[var(--tv-accent)]'}`} />
-          <span className="font-mono text-xs font-bold text-white shrink-0">{formatRemaining(remainingSeconds)}</span>
+          <span className="font-mono text-xs font-bold shrink-0">{formatRemaining(remainingSeconds)}</span>
         </button>
       </div>
 

@@ -896,7 +896,7 @@ function resolveAndValidateTarget(hostname, allowPrivateLan, callback, disablePu
         nonSinkhole.push(addresses[i]);
       }
       if (nonSinkhole.length > 0) {
-        callback(null, nonSinkhole[0]);
+        callback(null, nonSinkhole[0], nonSinkhole.slice(1));
         return;
       }
       failOrTryPublicFallback();
@@ -937,7 +937,15 @@ function resolveAndValidateTarget(hostname, allowPrivateLan, callback, disablePu
         validRecords.find(function (r) {
           return r && r.family === 4;
         }) || validRecords[0];
-      callback(null, preferred.address || String(preferred));
+      const primaryAddr = preferred.address || String(preferred);
+      const altAddrs = validRecords
+        .map(function (r) {
+          return r && r.address ? r.address : String(r);
+        })
+        .filter(function (addr) {
+          return addr && addr !== primaryAddr;
+        });
+      callback(null, primaryAddr, altAddrs);
     });
   });
 }
@@ -1183,11 +1191,14 @@ function extractSingleWrapperTarget(manifestText, baseUrlStr) {
   const parsed = parseUrlSafe(rawUri, baseUrlStr);
   if (!parsed) return null;
 
+  const hasHlsTargetDuration =
+    manifestText.indexOf('#EXT-X-TARGETDURATION') !== -1 ||
+    manifestText.indexOf('#EXT-X-MEDIA-SEQUENCE') !== -1;
   const lowerPath = parsed.pathname.toLowerCase();
   const isNestedM3u = lowerPath.slice(-5) === '.m3u8' || lowerPath.slice(-4) === '.m3u';
   const isDiscreteMediaSegment = /\.(?:ts|m4s|mp4|aac|cmfv|mp3)$/i.test(lowerPath);
 
-  if (isNestedM3u || (hasZeroOrNegativeExtinf && !isDiscreteMediaSegment)) {
+  if (isNestedM3u || (hasZeroOrNegativeExtinf && (!isDiscreteMediaSegment || !hasHlsTargetDuration))) {
     return parsed;
   }
   return null;
@@ -1562,11 +1573,30 @@ function handleStreamProxyRequest(req, res, options) {
     }
   });
 
-  function executeUpstreamHop(currentUrlObj, redirectDepth, retryCount) {
+  function recordAndSendError(statusCode, errorMsg, errorCode, finalHref) {
+    const errDiag = {
+      status: statusCode,
+      offline: false,
+      sniffedFormat: 'error',
+      errorCode: errorCode || 'UPSTREAM_ERROR',
+      error: errorMsg,
+      finalUrl: finalHref || initialUrlObj.href,
+    };
+    if (activeSid) recordDiagnostic(activeSid, errDiag);
+    recordDiagnostic(rawTargetUrl, errDiag);
+    sendJson(res, statusCode, { error: errorMsg, code: errorCode });
+  }
+
+  function executeUpstreamHop(currentUrlObj, redirectDepth, retryCount, overrideIp) {
     if (clientAborted) return;
 
     if (redirectDepth > transport.maxRedirectHops) {
-      sendJson(res, 502, { error: 'Exceeded maximum redirect hops (' + transport.maxRedirectHops + ')' });
+      recordAndSendError(
+        502,
+        'Exceeded maximum redirect hops (' + transport.maxRedirectHops + ')',
+        'MAX_REDIRECTS',
+        currentUrlObj.href
+      );
       return;
     }
 
@@ -1598,22 +1628,24 @@ function handleStreamProxyRequest(req, res, options) {
     resolveAndValidateTarget(
       currentUrlObj.hostname,
       transport.allowPrivateLanTargets,
-      function (dnsErr, resolvedIp) {
+      function (dnsErr, resolvedIp, alternateIps) {
         if (clientAborted) return;
         if (dnsErr) {
-          const dnsDiag = {
-            status: dnsErr.statusCode || 502,
-            offline: false,
-            sniffedFormat: 'error',
-            errorCode: dnsErr.code || 'DNS_FAILED',
-            error: dnsErr.message,
-            finalUrl: currentUrlObj.href,
-          };
-          if (activeSid) recordDiagnostic(activeSid, dnsDiag);
-          recordDiagnostic(rawTargetUrl, dnsDiag);
-          sendJson(res, dnsErr.statusCode || 502, { error: dnsErr.message, code: dnsErr.code });
+          recordAndSendError(
+            dnsErr.statusCode || 502,
+            dnsErr.message,
+            dnsErr.code || 'DNS_FAILED',
+            currentUrlObj.href
+          );
           return;
         }
+        const targetIp = overrideIp || resolvedIp;
+        const nextAltIp =
+          Array.isArray(alternateIps) && alternateIps.length > 0
+            ? alternateIps.find(function (ip) {
+                return ip && ip !== targetIp;
+              })
+            : undefined;
 
       const isHttps = currentUrlObj.protocol === 'https:';
       const client = isHttps ? https : http;
@@ -1633,7 +1665,7 @@ function handleStreamProxyRequest(req, res, options) {
 
       const reqOptions = {
         protocol: currentUrlObj.protocol,
-        hostname: resolvedIp,
+        hostname: targetIp,
         port: currentUrlObj.port || (isHttps ? 443 : 80),
         path: currentUrlObj.rawPathAndQuery,
         method: req.method === 'HEAD' ? 'HEAD' : 'GET',
@@ -1712,14 +1744,18 @@ function handleStreamProxyRequest(req, res, options) {
 
           // If gzipped/deflated and likely text/manifest/disguised .js/.php, decompress bounded up to 5MB
           const lowerPath = currentUrlObj.pathname.toLowerCase();
+          const lowerCType = cType.toLowerCase();
           const isCompressedText =
             (cEnc.indexOf('gzip') !== -1 || cEnc.indexOf('deflate') !== -1) &&
             (lowerPath.indexOf('.m3u8') !== -1 ||
               lowerPath.indexOf('.js') !== -1 ||
               lowerPath.indexOf('.php') !== -1 ||
-              cType.toLowerCase().indexOf('mpegurl') !== -1 ||
-              cType.toLowerCase().indexOf('javascript') !== -1 ||
-              cType.toLowerCase().indexOf('text/') !== -1);
+              lowerPath.indexOf('.ashx') !== -1 ||
+              lowerPath.indexOf('.aspx') !== -1 ||
+              lowerCType.indexOf('mpegurl') !== -1 ||
+              lowerCType.indexOf('javascript') !== -1 ||
+              lowerCType.indexOf('text/') !== -1 ||
+              (!lowerCType || (lowerCType.indexOf('video/') !== 0 && lowerCType.indexOf('audio/') !== 0)));
 
           const format = isCompressedText
             ? 'hls_candidate'
@@ -1756,7 +1792,7 @@ function handleStreamProxyRequest(req, res, options) {
               function (readErr, rawBuffer) {
                 if (clientAborted) return;
                 if (readErr) {
-                  sendJson(res, 502, { error: readErr.message });
+                  recordAndSendError(502, readErr.message, 'MANIFEST_READ_ERROR', currentUrlObj.href);
                   return;
                 }
 
@@ -1990,7 +2026,12 @@ function handleStreamProxyRequest(req, res, options) {
         proxyRes.on('end', onPeekEnd);
         proxyRes.on('error', function (streamErr) {
           if (!res.headersSent) {
-            sendJson(res, 502, { error: 'Upstream stream interrupted: ' + streamErr.message });
+            recordAndSendError(
+              502,
+              'Upstream stream interrupted: ' + streamErr.message,
+              streamErr.code || 'STREAM_INTERRUPTED',
+              currentUrlObj.href
+            );
           } else {
             try {
               res.end();
@@ -2001,7 +2042,7 @@ function handleStreamProxyRequest(req, res, options) {
 
       activeUpstreamReq = proxyReq;
       proxyReq.setTimeout(15000, function () {
-        proxyReq.abort();
+        proxyReq.destroy(new Error('Upstream connection timed out'));
       });
 
       proxyReq.on('error', function (err) {
@@ -2011,16 +2052,25 @@ function handleStreamProxyRequest(req, res, options) {
           transport.autoConnectionRetries &&
           retryCount < 1 &&
           (err.code === 'ECONNRESET' ||
+            err.code === 'ECONNREFUSED' ||
+            err.code === 'EHOSTUNREACH' ||
+            err.code === 'ENETUNREACH' ||
             err.code === 'ETIMEDOUT' ||
             err.code === 'EPIPE' ||
             err.code === 'EAI_AGAIN' ||
-            err.message.indexOf('socket hang up') !== -1);
+            err.message.indexOf('socket hang up') !== -1 ||
+            err.message.indexOf('timed out') !== -1);
 
         if (isTransient) {
-          executeUpstreamHop(currentUrlObj, redirectDepth, retryCount + 1);
+          executeUpstreamHop(currentUrlObj, redirectDepth, retryCount + 1, nextAltIp);
           return;
         }
-        sendJson(res, 502, { error: 'Upstream proxy request failed: ' + err.message });
+        recordAndSendError(
+          502,
+          'Upstream proxy request failed: ' + err.message,
+          err.code || 'UPSTREAM_CONNECT_FAILED',
+          currentUrlObj.href
+        );
       });
 
         proxyReq.end();

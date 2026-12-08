@@ -164,25 +164,25 @@ export const PinEntryModal: React.FC<PinEntryModalProps> = ({
       onClick={onClose}
     >
       <div
-        className={`w-full max-w-md rounded-3xl bg-[#0d0f18] border border-white/20 p-6 sm:p-7 shadow-2xl flex flex-col items-center space-y-5 transition-transform duration-200 ${
+        className={`w-full max-w-md rounded-3xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] text-[var(--tv-text-primary)] p-6 sm:p-7 shadow-2xl flex flex-col items-center space-y-5 transition-transform duration-200 ${
           isShaking ? 'translate-x-[-12px] ring-2 ring-red-500' : ''
         }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header with Lock Icon */}
-        <div className="w-full flex items-center justify-between pb-2 border-b border-white/10">
+        <div className="w-full flex items-center justify-between pb-2 border-b border-[var(--tv-border)]">
           <div className="flex items-center space-x-2.5 min-w-0">
             <div className="w-9 h-9 rounded-2xl bg-red-500/20 border border-red-500/40 flex items-center justify-center text-red-400 shadow-lg shadow-red-500/20 shrink-0">
               <Lock className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base font-extrabold text-white tracking-tight truncate">{effectiveTitle}</h3>
-              <p className="text-[11px] text-zinc-400 truncate">{t('pin.restrictedAccess')}</p>
+              <h3 className="text-base font-extrabold text-[var(--tv-text-primary)] tracking-tight truncate">{effectiveTitle}</h3>
+              <p className="text-xs text-[var(--tv-text-secondary)] truncate">{t('pin.restrictedAccess')}</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="tv-focusable p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-400 hover:text-white transition-colors shrink-0"
+            className="tv-focusable p-1.5 rounded-xl bg-[var(--tv-bg-elevated)] hover:bg-white/20 text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

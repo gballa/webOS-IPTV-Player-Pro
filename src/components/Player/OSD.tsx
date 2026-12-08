@@ -171,22 +171,22 @@ export const OSD: React.FC<OSDProps> = React.memo(({
           e.stopPropagation();
           onInteract();
         }}
-        className={`px-7 sm:px-12 pt-20 pb-7 sm:pb-9 flex flex-col space-y-4 ${
+        className={`px-8 sm:px-12 pt-20 pb-8 sm:pb-10 flex flex-col space-y-5 ${
           isVisible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
         style={{
           background:
-            'linear-gradient(to top, rgba(4, 6, 12, 0.96) 0%, rgba(6, 9, 17, 0.82) 48%, rgba(6, 9, 17, 0.28) 78%, rgba(0, 0, 0, 0) 100%)',
+            'linear-gradient(to top, rgba(4, 6, 12, 0.96) 0%, rgba(6, 9, 17, 0.84) 52%, rgba(6, 9, 17, 0.28) 80%, rgba(0, 0, 0, 0) 100%)',
         }}
       >
         {/* Unified Identity + Genuine EPG Metadata Row */}
-        <div className="flex items-end justify-between gap-6 min-w-0">
-          <div className="flex items-center space-x-4 min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-6 min-w-0">
+          <div className="flex items-center space-x-4 sm:space-x-5 min-w-0 flex-1">
             <ChannelLogo
               channelName={channel.name}
               logoUrl={channel.logo}
               size="lg"
-              className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#0d121e]/90 border border-white/12 p-1.5 shadow-xl shrink-0"
+              className="w-16 h-16 sm:w-[4.5rem] sm:h-[4.5rem] rounded-2xl bg-[#0d121e]/95 border border-white/15 p-2 shadow-xl shrink-0"
             />
 
             <div className="min-w-0 flex-1">
@@ -303,9 +303,9 @@ export const OSD: React.FC<OSDProps> = React.memo(({
 
         {/* Sleek Icon-First Control Bar */}
         <div className="flex items-center justify-between gap-4 pt-0.5">
-          {/* Left: Transport Controls */}
+          {/* Left: Transport Controls (Play/Pause only on Live TV; Seek -10/+10 only on VOD) */}
           <div className="flex items-center space-x-2.5">
-            {hasSeekableTimeline && (
+            {showInteractiveScrubber && (
               <button
                 type="button"
                 data-player-control="true"
@@ -338,7 +338,7 @@ export const OSD: React.FC<OSDProps> = React.memo(({
               )}
             </button>
 
-            {hasSeekableTimeline && (
+            {showInteractiveScrubber && (
               <button
                 type="button"
                 data-player-control="true"

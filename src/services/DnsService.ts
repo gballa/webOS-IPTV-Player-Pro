@@ -687,11 +687,14 @@ export class DnsService {
   }
 
   private static getProxyBaseOrigin(): string {
-    const isFileProtocol =
-      typeof window !== 'undefined' && window.location.protocol === 'file:';
-    return isFileProtocol
-      ? `http://127.0.0.1:${this.activeSettings.lanPort || 8080}`
-      : '';
+    if (typeof window === 'undefined') return '';
+    if (window.location.protocol === 'file:') {
+      return `http://127.0.0.1:${this.activeSettings.lanPort || 8080}`;
+    }
+    if (window.location.origin && window.location.origin !== 'null') {
+      return window.location.origin;
+    }
+    return '';
   }
 
   /**
@@ -721,7 +724,9 @@ export class DnsService {
       !transport.followRedirects ||
       !transport.followSslRedirects ||
       !transport.allowPermissiveTls ||
-      transport.allowPrivateLanTargets;
+      transport.allowPrivateLanTargets ||
+      (Array.isArray(transport.offlinePlaceholderPatterns) &&
+        transport.offlinePlaceholderPatterns.length === 0);
 
     if (
       !hasCustomHdrs &&
@@ -730,7 +735,8 @@ export class DnsService {
       !this.hasDisguisedWrapperExtension(sanitizedTarget)
     ) {
       const ua = this.activeSettings.streamUserAgent || 'tivimate';
-      return `${base}/api/dns/proxy?ua=${encodeURIComponent(ua)}&url=${encodeURIComponent(sanitizedTarget)}`;
+      const simpleVirtualName = /\.ts(?:\?|$)/i.test(sanitizedTarget) ? 'seg.ts' : 'stream.m3u8';
+      return `${base}/api/dns/proxy/${simpleVirtualName}?ua=${encodeURIComponent(ua)}&url=${encodeURIComponent(sanitizedTarget)}`;
     }
 
     const cleanHeaders = JsonPortalService.cleanHeaders(streamHeaders);
@@ -922,10 +928,13 @@ export class DnsService {
   static async resolveStreamUrl(
     streamUrl: string,
     streamHeaders?: StreamHttpHeaders,
-    options?: { isAudioOnly?: boolean }
+    options?: { isAudioOnly?: boolean; ignoreOfflinePlaceholders?: boolean }
   ): Promise<string> {
     if (!streamUrl) return streamUrl;
-    const transport = this.activeSettings.proxyTransport || DEFAULT_PROXY_TRANSPORT;
+    const baseTransport = this.activeSettings.proxyTransport || DEFAULT_PROXY_TRANSPORT;
+    const transport = options?.ignoreOfflinePlaceholders
+      ? { ...baseTransport, offlinePlaceholderPatterns: [] }
+      : baseTransport;
     const sanitized = JsonPortalService.sanitizeSignedStreamUrl(
       streamUrl,
       transport.sanitizeSignedUrlSpaces

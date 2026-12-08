@@ -1157,5 +1157,87 @@ describe('WebView Guide Name Enrichment, Wrapper Unwrapping, Radio & Segment Rou
     );
     const diagJson = await diagRes.json();
     assert.equal(diagJson.diagnostic?.sniffedFormat, 'html');
+
+    // 7. Single-entry #EXTINF:0 / #EXTINF:-1 wrapper without #EXT-X-TARGETDURATION unwraps live .ts streams,
+    //    while real HLS playlists with #EXT-X-TARGETDURATION and discrete .ts segments stay intact
+    const unwrappedLiveTs = proxyCore.extractSingleWrapperTarget(
+      '#EXTM3U\n#EXTINF:0,\nhttp://cdn.example.com/live/channel.ts',
+      'http://portal.example.com/stream.js'
+    );
+    assert.equal(unwrappedLiveTs?.href, 'http://cdn.example.com/live/channel.ts');
+    assert.equal(
+      proxyCore.extractSingleWrapperTarget(
+        '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\n/seg0.ts',
+        'http://cdn.example.com/live/index.m3u8'
+      ),
+      null
+    );
+
+    // 8. Relative channel URLs in JSON Portal payload resolve against config.endpointUrl
+    const relCfg = {
+      ...JsonPortalService.createDefaultConfig('vinebre_config'),
+      endpointUrl: 'https://portal.example.com/api/config.php',
+    };
+    const relParsed = JsonPortalService.parsePortalJsonPayload(
+      {
+        channels: [
+          {
+            id: 'rel1',
+            name: 'Relative Channel',
+            url: '/streams/rel1.js?m=Google Pixel 8',
+          },
+        ],
+      },
+      relCfg
+    );
+    assert.equal(relParsed.channels.length, 1);
+    assert.equal(
+      relParsed.channels[0].streamUrl,
+      'https://portal.example.com/streams/rel1.js?m=Google%20Pixel%208'
+    );
+
+    // 9. Backup channel matching & ignoreOfflinePlaceholders proxy override
+    const mainCh = {
+      id: 'jp-1-bbvk1',
+      num: 1,
+      name: 'BB VIP Kosova 1 (A)',
+      group: 'Reality & Events',
+      streamUrl: 'https://portal.example.com/bbvk1.js',
+      sourceId: 'src-1',
+    };
+    const backupCh = {
+      id: 'jp-1-bbvk11',
+      num: 2,
+      name: 'BB VIP Kosova 1 (B)',
+      group: 'Reality & Events',
+      streamUrl: 'https://portal.example.com/bbvk11.js',
+      sourceId: 'src-1',
+    };
+    const unrelatedCh = {
+      id: 'jp-1-bbvk2',
+      num: 3,
+      name: 'BB VIP Kosova 2',
+      group: 'Reality & Events',
+      streamUrl: 'https://portal.example.com/bbvk2.js',
+      sourceId: 'src-1',
+    };
+    assert.equal(
+      JsonPortalService.findBackupChannel(mainCh, [mainCh, unrelatedCh, backupCh])?.id,
+      'jp-1-bbvk11'
+    );
+
+    const bypassOfflineProxyUrl = await DnsService.resolveStreamUrl(
+      'https://portal.example.com/live.js',
+      undefined,
+      { ignoreOfflinePlaceholders: true }
+    );
+    const bypassQuery = new URL('http://localhost' + bypassOfflineProxyUrl).searchParams;
+    const decodedBypassCtx = JSON.parse(
+      Buffer.from(
+        (bypassQuery.get('ctx') || '').replace(/-/g, '+').replace(/_/g, '/'),
+        'base64'
+      ).toString('utf8')
+    );
+    assert.deepEqual(decodedBypassCtx.transport.offlinePlaceholderPatterns, []);
   });
 });

@@ -23,6 +23,7 @@ import { SleepTimerOverlay } from './components/Player/SleepTimerOverlay';
 import { NumberOverlay } from './components/Player/NumberOverlay';
 import { LoadingScreen } from './components/Common/LoadingScreen';
 import { ChunkLoadBoundary } from './components/Common/ChunkLoadBoundary';
+import { useToast } from './components/Common/TvToastContext';
 import { PlaylistOnboardingScreen } from './components/Onboarding/PlaylistOnboardingScreen';
 import { useTranslation } from './i18n';
 
@@ -128,6 +129,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 
 export default function App() {
   const { t, setLocale } = useTranslation();
+  const { showToast } = useToast();
   const [playlists, setPlaylists] = useState<PlaylistSource[]>(() => StorageService.getPlaylists());
   const hasInitialUserPlaylist = playlists.some((p) => p.id !== 'default-curated');
   const hasUserPlaylistAtRuntime = playlists.some((p) => p.id !== 'default-curated');
@@ -894,7 +896,9 @@ export default function App() {
     const requestSequence = ++epgRefreshSequenceRef.current;
     const sources = playlists.filter((source) => source.enabled && source.type === 'xtream' && source.xtreamConfig);
     if (sources.length === 0) {
-      setEpgRefreshNotice(t('epg.noXtreamSources'));
+      const msg = t('epg.noXtreamSources');
+      setEpgRefreshNotice(msg);
+      showToast(msg, { variant: 'info' });
       return;
     }
 
@@ -962,16 +966,21 @@ export default function App() {
 
       const programCount = results.reduce((total, result) => total + result.programs.length, 0);
       const hadError = results.some((result) => result.error);
-      setEpgRefreshNotice(
+      const epgMsg =
         programCount > 0
           ? t('epg.programsLoaded', { count: programCount })
           : hadError
           ? t('epg.providerUnavailable')
-          : t('epg.noProviderListings')
-      );
+          : t('epg.noProviderListings');
+      setEpgRefreshNotice(epgMsg);
+      showToast(epgMsg, {
+        variant: programCount > 0 ? 'success' : hadError ? 'error' : 'info',
+      });
     } catch {
       if (requestSequence === epgRefreshSequenceRef.current) {
-        setEpgRefreshNotice(t('epg.providerUnavailable'));
+        const errMsg = t('epg.providerUnavailable');
+        setEpgRefreshNotice(errMsg);
+        showToast(errMsg, { variant: 'error' });
       }
     } finally {
       if (requestSequence === epgRefreshSequenceRef.current) {
@@ -1036,6 +1045,17 @@ export default function App() {
   const [companionNotice, setCompanionNotice] = useState<string | null>(null);
   const companionProcessingRef = React.useRef<string | null>(null);
   const lastCompanionBootRef = React.useRef<string>('');
+
+  useEffect(() => {
+    if (!companionNotice) return;
+    const isSuccess = companionNotice.startsWith('✓') || companionNotice.startsWith('Removed');
+    const isError = companionNotice.startsWith('Phone sync failed');
+    showToast(companionNotice, {
+      variant: isSuccess ? 'success' : isError ? 'error' : 'info',
+      placement: isFullscreenPlayer ? 'top' : 'bottom',
+      durationMs: isSuccess || isError ? 3400 : 4500,
+    });
+  }, [companionNotice, isFullscreenPlayer, showToast]);
 
   const handleUpsertPlaylistResult = useCallback(
     (res: UpsertPlaylistResult) => {
@@ -1545,7 +1565,7 @@ export default function App() {
 
   return (
     <ChunkLoadBoundary failureMessage={t('loader.screenFailed')} retryLabel={t('common.retry')}>
-    <div className="w-screen h-screen flex flex-col overflow-hidden bg-[var(--tv-bg-primary)] text-white select-none relative">
+    <div className="w-screen h-screen flex flex-col overflow-hidden bg-[var(--tv-bg-primary)] text-[var(--tv-text-primary)] select-none relative">
       {/* Fancy Modern Startup Loading Screen */}
       {bootPhase !== 'done' && (
         <LoadingScreen
@@ -1556,26 +1576,21 @@ export default function App() {
         />
       )}
 
-      {/* Global Phone QR Companion Sync Whisper Pill + Top Hairline */}
-      {companionNotice && (
-        <>
-          {!companionNotice.startsWith('✓') && !companionNotice.startsWith('Removed') && !companionNotice.startsWith('Phone sync failed') && (
-            <div className="fixed inset-x-0 top-0 h-[2px] bg-white/[0.05] overflow-hidden z-50 pointer-events-none">
-              <div
-                className="tv-loader-beam h-full w-1/3"
-                style={{
-                  background:
-                    'linear-gradient(90deg, transparent 0%, var(--tv-accent, #00d2ff) 50%, transparent 100%)',
-                }}
-              />
-            </div>
-          )}
-          <div className="fixed top-5 right-6 z-50 px-4 py-2.5 rounded-2xl bg-[#101422] border border-[var(--tv-accent-border)] text-xs sm:text-sm font-bold text-white shadow-2xl pointer-events-none flex items-center space-x-2.5">
-            <span className="w-2 h-2 rounded-full bg-[var(--tv-accent)] shrink-0" />
-            <span>{companionNotice}</span>
+      {/* Global Phone QR Companion Sync Top Progress Hairline */}
+      {companionNotice &&
+        !companionNotice.startsWith('✓') &&
+        !companionNotice.startsWith('Removed') &&
+        !companionNotice.startsWith('Phone sync failed') && (
+          <div className="fixed inset-x-0 top-0 h-[2px] bg-white/[0.05] overflow-hidden z-50 pointer-events-none">
+            <div
+              className="tv-loader-beam h-full w-1/3"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent 0%, var(--tv-accent, #00d2ff) 50%, transparent 100%)',
+              }}
+            />
           </div>
-        </>
-      )}
+        )}
 
       {/* First-Run Playlist Setup Onboarding */}
       {showOnboarding && bootPhase !== 'active' && (

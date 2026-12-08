@@ -38,15 +38,15 @@ export const SettingSectionHeader: React.FC<SettingSectionHeaderProps> = ({
           </div>
         )}
         <div className="min-w-0 flex-1">
-          <div className="flex items-center space-x-2.5">
-            <h3 className="text-2xl sm:text-3xl font-black text-white tracking-tight truncate">{title}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-2xl sm:text-3xl font-black text-white tracking-tight">{title}</h3>
             {badge && (
               <span className={`px-3 py-0.5 rounded-lg text-xs sm:text-sm font-black uppercase border shrink-0 ${badgeClasses[badgeVariant] || badgeClasses.accent}`}>
                 {badge}
               </span>
             )}
           </div>
-          {subtitle && <p className="text-sm sm:text-base text-zinc-300 font-medium mt-1 leading-snug truncate">{subtitle}</p>}
+          {subtitle && <p className="text-sm text-zinc-300 font-medium mt-1 leading-snug">{subtitle}</p>}
         </div>
       </div>
       {action && <div className="flex items-center space-x-2 shrink-0 ml-auto">{action}</div>}
@@ -90,25 +90,25 @@ export const SettingCard: React.FC<SettingCardProps> = ({
   const hasHeader = title || Icon || badge || headerAction;
 
   return (
-    <div className={`rounded-2xl bg-[#131722] border border-white/10 overflow-hidden ${noPadding ? '' : 'p-5'} ${className}`}>
+    <div className={`rounded-2xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] overflow-hidden ${noPadding ? '' : 'p-5'} ${className}`}>
       {hasHeader && (
-        <div className={`flex items-center justify-between gap-4 ${noPadding ? 'p-5 pb-3' : 'mb-4'} border-b border-white/5 pb-3`}>
+        <div className={`flex items-center justify-between gap-4 ${noPadding ? 'p-5 pb-3' : 'mb-4'} border-b border-[var(--tv-border)] pb-3`}>
           <div className="flex items-center space-x-3 min-w-0 flex-1">
             {Icon && (
-              <div className="w-9 h-9 rounded-lg bg-[#1b2030] border border-white/10 flex items-center justify-center text-[var(--tv-accent)] shrink-0">
+              <div className="w-9 h-9 rounded-lg bg-[var(--tv-bg-elevated)] border border-[var(--tv-border)] flex items-center justify-center text-[var(--tv-accent)] shrink-0">
                 <Icon className="w-5 h-5" />
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <div className="flex items-center space-x-2">
-                {title && <h4 className="text-lg sm:text-xl font-black text-white truncate">{title}</h4>}
+              <div className="flex flex-wrap items-center gap-2">
+                {title && <h4 className="text-lg sm:text-xl font-black text-[var(--tv-text-primary)] leading-snug">{title}</h4>}
                 {badge && (
-                  <span className={`px-2.5 py-0.5 rounded text-xs sm:text-sm font-black uppercase border shrink-0 ${badgeClasses[badgeVariant] || badgeClasses.accent}`}>
+                  <span className={`px-2.5 py-0.5 rounded text-xs font-black uppercase border shrink-0 ${badgeClasses[badgeVariant] || badgeClasses.accent}`}>
                     {badge}
                   </span>
                 )}
               </div>
-              {description && <p className="text-sm text-zinc-300 font-medium mt-0.5 leading-snug truncate">{description}</p>}
+              {description && <p className="text-sm text-[var(--tv-text-secondary)] font-medium mt-1 leading-snug">{description}</p>}
             </div>
           </div>
           {headerAction && <div className="shrink-0 flex items-center ml-auto">{headerAction}</div>}
@@ -142,7 +142,6 @@ export const SettingToggle: React.FC<SettingToggleProps> = ({
   dataTvPrimaryFocus,
   className = '',
 }) => {
-  const { t } = useTranslation();
   return (
     <button
       type="button"
@@ -151,7 +150,7 @@ export const SettingToggle: React.FC<SettingToggleProps> = ({
       disabled={disabled}
       data-tv-primary-focus={dataTvPrimaryFocus ? 'true' : undefined}
       onClick={() => !disabled && onChange(!checked)}
-      className={`tv-focusable w-full min-h-[4.25rem] p-5 rounded-xl bg-[#131722] border border-white/10 hover:border-white/20 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer ${
+      className={`tv-focusable w-full min-h-[4.25rem] p-5 rounded-xl bg-[var(--tv-bg-elevated)] border border-[var(--tv-border)] hover:border-[var(--tv-border-hover)] flex items-center justify-between gap-4 text-left transition-colors cursor-pointer ${
         disabled ? 'opacity-50 cursor-not-allowed' : ''
       } ${className}`}
     >
@@ -160,32 +159,27 @@ export const SettingToggle: React.FC<SettingToggleProps> = ({
           <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
             checked
               ? 'bg-[var(--tv-accent-subtle)] border-[var(--tv-accent-border)] text-[var(--tv-accent)]'
-              : 'bg-[#1b2030] border-white/10 text-zinc-400'
+              : 'bg-[var(--tv-bg-surface)] border-[var(--tv-border)] text-[var(--tv-text-muted)]'
           }`}>
             <Icon className="w-5 h-5" />
           </div>
         )}
         <div className="min-w-0 flex-1">
-          <div className="flex items-center space-x-2">
-            <span className="text-base sm:text-lg font-bold text-white truncate">{title}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-base font-bold text-[var(--tv-text-primary)] leading-snug">{title}</span>
             {badge && (
-              <span className="px-2.5 py-0.5 rounded text-xs font-bold uppercase bg-white/10 text-zinc-300 border border-white/10 shrink-0">
+              <span className="px-2.5 py-0.5 rounded text-xs font-bold uppercase bg-white/10 text-[var(--tv-text-secondary)] border border-[var(--tv-border)] shrink-0">
                 {badge}
               </span>
             )}
           </div>
           {description && (
-            <p className="text-sm text-zinc-300 font-medium leading-relaxed mt-0.5 truncate">{description}</p>
+            <p className="text-xs sm:text-sm text-[var(--tv-text-secondary)] font-medium leading-snug mt-1">{description}</p>
           )}
         </div>
       </div>
 
-      <div className="flex items-center space-x-2.5 shrink-0">
-        <span className={`text-xs sm:text-sm font-mono font-black uppercase px-2.5 py-0.5 rounded shrink-0 ${
-          checked ? 'bg-[var(--tv-accent)] text-black' : 'bg-white/10 text-zinc-400'
-        }`}>
-          {checked ? t('common.on') : t('common.off')}
-        </span>
+      <div className="flex items-center shrink-0">
         <div className={`w-12 h-6 rounded-full p-0.5 transition-colors duration-200 border ${
           checked ? 'bg-[var(--tv-accent)] border-[var(--tv-accent)]' : 'bg-black/50 border-white/20'
         }`}>
@@ -347,13 +341,13 @@ export const SettingStatTile: React.FC<SettingStatTileProps> = ({
   return (
     <div className={`p-4 rounded-xl bg-[#1b2030] border border-white/10 flex flex-col justify-between min-h-[6rem] min-w-0 ${className}`}>
       <div className="flex items-center justify-between text-zinc-300 mb-1.5 gap-2">
-        <span className="text-xs sm:text-sm font-bold uppercase tracking-wider truncate min-w-0">{label}</span>
-        {Icon && <Icon className={`w-5 h-5 shrink-0 ${valueColorClasses[variant] || 'text-zinc-400'}`} />}
+        <span className="text-xs font-bold uppercase tracking-wider leading-tight min-w-0">{label}</span>
+        {Icon && <Icon className={`w-4.5 h-4.5 shrink-0 ${valueColorClasses[variant] || 'text-zinc-400'}`} />}
       </div>
-      <div className={`text-2xl sm:text-3xl font-black font-mono tracking-tight truncate ${valueColorClasses[variant] || 'text-white'}`}>
+      <div className={`text-lg sm:text-xl font-black font-mono tracking-tight break-words ${valueColorClasses[variant] || 'text-white'}`}>
         {value}
       </div>
-      {sublabel && <span className="text-xs sm:text-sm text-zinc-300 font-medium truncate mt-0.5">{sublabel}</span>}
+      {sublabel && <span className="text-xs text-zinc-300 font-medium leading-snug mt-1">{sublabel}</span>}
     </div>
   );
 };

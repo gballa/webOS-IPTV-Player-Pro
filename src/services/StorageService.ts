@@ -93,6 +93,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lanPort: 8080,
   activeLanguage: 'en',
   showLivePreview: true,
+  showStreamClock: true,
+  streamClockPosition: 'top-right',
   radioInterface: 'vinyl_studio',
   radioVisualizerActive: true,
   accentColor: 'teal',

@@ -5,6 +5,7 @@ import { JsonPortalService } from '../../services/JsonPortalService';
 import { StorageService } from '../../services/StorageService';
 import { ParentalService } from '../../services/ParentalService';
 import { VirtualList } from '../Common/VirtualList';
+import { useToast } from '../Common/TvToastContext';
 import {
   Heart,
   Clock,
@@ -381,6 +382,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   onBackToHome,
 }) => {
   const { t, formatTime, formatNumber } = useTranslation();
+  const { showToast } = useToast();
 
   // Optimistic ordered channel list synced from `channels` prop for 0ms Move reordering
   const [orderedChannels, setOrderedChannels] = useState<Channel[]>(channels);
@@ -396,7 +398,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
 
   // Compute restored session state & exact index of active/current channel synchronously on mount
   const initialHydrated = useMemo(() => {
-    const initialUnlocked = new Set<string>();
+    const initialUnlocked = new Set<string>(unlockedGroups ?? []);
     const initialFavSet = new Set<string>(favoriteIds);
     const savedSort = savedChannelBrowserState.sortBy;
     const rawSavedGroup = savedChannelBrowserState.selectedGroup;
@@ -466,8 +468,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   const [debouncedSearch, setDebouncedSearch] = useState<string>(() => initialHydrated.searchQuery);
   const [isSearchOpen, setIsSearchOpen] = useState<boolean>(() => initialHydrated.isSearchOpen);
   const [sortBy, setSortBy] = useState<ChannelSortMode>(() => initialHydrated.sortBy);
-  const [sortToast, setSortToast] = useState<string | null>(null);
-  const sortToastTimerRef = useRef<any>(null);
 
   // Live Preview & Media State
   const [previewMuted, setPreviewMuted] = useState(true);
@@ -496,11 +496,12 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     releasePreviewDecoder(previewVideoRef.current);
   }, []);
 
-  const showTransientToast = useCallback((msg: string, durationMs = 1800) => {
-    setSortToast(msg);
-    clearTimeout(sortToastTimerRef.current);
-    sortToastTimerRef.current = setTimeout(() => setSortToast(null), durationMs);
-  }, []);
+  const showTransientToast = useCallback(
+    (msg: string, durationMs = 2000) => {
+      showToast(msg, { variant: 'info', durationMs });
+    },
+    [showToast]
+  );
 
   // Clear stale DOM button focus rings when Live TV mounts so our virtual cursor owns focus
   useEffect(() => {
@@ -563,9 +564,6 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     return () => {
       if (dialTimeoutRef.current) {
         clearTimeout(dialTimeoutRef.current);
-      }
-      if (sortToastTimerRef.current) {
-        clearTimeout(sortToastTimerRef.current);
       }
       if (previewEngineRef.current) {
         previewEngineRef.current.destroy();
@@ -2033,9 +2031,9 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
         data-tv-pane="content"
         className="flex-1 bg-[#0b0e16] p-3.5 flex flex-col min-w-[20rem] overflow-hidden"
       >
-        {/* Top 4 Color-Key Legend Bar Matching TV Remote */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10 shrink-0">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
+        {/* Top 4 Color-Key Remote Action Dock */}
+        <div className="flex flex-col gap-2 pb-2.5 border-b border-white/10 shrink-0">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0e121c] border border-white/10 shadow-inner w-full">
             {unlockedCategories.size > 0 && onRelockGroups && (
               <button
                 type="button"
@@ -2045,19 +2043,19 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                   showTransientToast(t('live.relockedToast'));
                 }}
                 aria-label={t('live.relockNow')}
-                className="tv-focusable flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-rose-500/15 border border-rose-400/40 hover:bg-rose-500/25 text-xs sm:text-sm font-bold text-rose-200 transition-colors cursor-pointer"
+                className="tv-focusable col-span-2 flex items-center justify-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-400/35 hover:bg-rose-500/25 text-xs font-bold text-rose-200 transition-colors cursor-pointer"
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>{t('live.relockNow')}</span>
+                <span className="truncate">{t('live.relockNow')}</span>
               </button>
             )}
             {/* Red: Sort */}
             <button
               type="button"
               onClick={triggerSortCycle}
-              className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#161a26] border border-white/10 hover:border-white/30 text-xs sm:text-sm font-bold text-zinc-200 transition-colors cursor-pointer"
+              className="flex items-center space-x-2 px-2.5 py-1.5 rounded-lg bg-[#151924] hover:bg-[#1c2231] border border-white/8 hover:border-white/20 text-xs font-bold text-zinc-200 transition-colors cursor-pointer min-w-0"
             >
-              <span className="w-3 h-3 rounded-full bg-rose-500 shrink-0" />
+              <span className="w-1.5 h-3.5 rounded-full bg-rose-500 shrink-0" />
               <span className="truncate">
                 {t('live.sortKey')}:{' '}
                 {sortBy === 'default' ? 'Playlist' : sortBy === 'name' ? 'A–Z' : t('common.uhd4k')}
@@ -2073,13 +2071,13 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 if (activeCatIdx >= 0) setGroupIndex(activeCatIdx);
                 setActivePane('categories');
               }}
-              className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+              className={`flex items-center space-x-2 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer min-w-0 ${
                 activePane === 'categories'
-                  ? 'bg-emerald-500/20 border-emerald-400 text-white'
-                  : 'bg-[#161a26] border-white/10 hover:border-white/30 text-zinc-200'
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-white'
+                  : 'bg-[#151924] hover:bg-[#1c2231] border-white/8 hover:border-white/20 text-zinc-200'
               }`}
             >
-              <span className="w-3 h-3 rounded-full bg-emerald-400 shrink-0" />
+              <span className="w-1.5 h-3.5 rounded-full bg-emerald-400 shrink-0" />
               <span className="truncate">{t('live.categoryKey')}</span>
             </button>
 
@@ -2089,9 +2087,9 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               onClick={() => {
                 if (focusedChannel) onToggleFavorite(focusedChannel.id);
               }}
-              className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-[#161a26] border border-white/10 hover:border-white/30 text-xs sm:text-sm font-bold text-zinc-200 transition-colors cursor-pointer"
+              className="flex items-center space-x-2 px-2.5 py-1.5 rounded-lg bg-[#151924] hover:bg-[#1c2231] border border-white/8 hover:border-white/20 text-xs font-bold text-zinc-200 transition-colors cursor-pointer min-w-0"
             >
-              <span className="w-3 h-3 rounded-full bg-amber-400 shrink-0" />
+              <span className="w-1.5 h-3.5 rounded-full bg-amber-400 shrink-0" />
               <span className="truncate">{t('live.favoritesKey')}</span>
             </button>
 
@@ -2102,43 +2100,34 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 globalRemote.clearVisualFocus();
                 toggleOrCommitMove();
               }}
-              className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+              className={`flex items-center space-x-2 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer min-w-0 ${
                 moveTarget
-                  ? 'bg-sky-500/25 border-sky-400 text-sky-100 ring-1 ring-sky-400'
-                  : 'bg-[#161a26] border-white/10 hover:border-white/30 text-zinc-200'
+                  ? 'bg-sky-500/25 border-sky-400/60 text-sky-100 ring-1 ring-sky-400'
+                  : 'bg-[#151924] hover:bg-[#1c2231] border-white/8 hover:border-white/20 text-zinc-200'
               }`}
             >
-              <span className="w-3 h-3 rounded-full bg-sky-400 shrink-0" />
+              <span className="w-1.5 h-3.5 rounded-full bg-sky-400 shrink-0" />
               <span className="truncate">{moveTarget ? 'Save Position' : 'Move'}</span>
             </button>
           </div>
-
-          {/* Sort / Move Toast Indicator */}
-          {sortToast && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="px-3 py-1 rounded-full bg-purple-600/40 border border-purple-400/50 text-xs font-mono font-bold text-purple-100 shrink-0"
-            >
-              {sortToast}
-            </div>
-          )}
         </div>
 
         {/* 16:9 Stream Preview Box (Plays ONLY explicitly selected/playing channel; Mute & Expand reachable via arrows) */}
         <div
           data-tv-pane="preview"
-          className={`relative aspect-video w-full max-h-[12.75rem] rounded-xl overflow-hidden bg-black border shadow-xl shrink-0 mt-2.5 ${
+          className={`relative aspect-video w-full h-[12.75rem] max-h-[12.75rem] rounded-xl overflow-hidden border shadow-xl shrink-0 mt-2.5 ${
+            showLivePreview && previewChannel && !isPreviewLocked ? 'bg-transparent' : 'bg-black'
+          } ${
             activePane === 'preview' ? 'border-[var(--tv-accent)]' : 'border-white/10'
           }`}
         >
-          {/* Underlying <video> surface kept mounted for deterministic ref cleanup */}
+          {/* Underlying <video> surface kept mounted & absolutely positioned for Chromium 53 aspect-video::before compatibility */}
           <video
             ref={previewVideoRef}
             muted={previewMuted}
             playsInline
             autoPlay
-            className={`w-full h-full object-cover ${
+            className={`absolute inset-0 w-full h-full object-cover ${
               showLivePreview && previewChannel && !isPreviewLocked ? 'block' : 'hidden'
             }`}
           />
