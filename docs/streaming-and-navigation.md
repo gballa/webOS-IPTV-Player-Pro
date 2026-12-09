@@ -24,7 +24,8 @@
 - [OSD.tsx](../src/components/Player/OSD.tsx): 10-foot top/bottom bar displaying channel number, logo, favorite status, current/next EPG program progress, and playback/DVR controls.
 - [StreamInfoModal.tsx](../src/components/Player/StreamInfoModal.tsx): Real-time diagnostics (`Engine`, `Resolution @ FPS`, `HDR`, `Video Codec`, `Audio Pipeline`, bitrate, dropped frames, buffer seconds).
 - [AudioSubtitleSelector.tsx](../src/components/Player/AudioSubtitleSelector.tsx): Slide-over selector for multi-audio and subtitle tracks.
-- [ChannelQuickPicker.tsx](../src/components/Player/ChannelQuickPicker.tsx): Virtualized slide-over channel list (`VirtualList`) for zapping without leaving playback.
+- [ChannelQuickPicker.tsx](../src/components/Player/ChannelQuickPicker.tsx): Virtualized slide-over channel list (`VirtualList`) for zapping without leaving playback, preserving Xtream/custom category order and hiding locked 18+ channels while locked.
+- [RadioStageView.tsx](../src/components/Player/RadioStageView.tsx): 4-layout audio-only stage (`isRadioStreamChannel`) with persisted `radioInterface` selection.
 - [NumberOverlay.tsx](../src/components/Player/NumberOverlay.tsx) & [SleepTimerOverlay.tsx](../src/components/Player/SleepTimerOverlay.tsx): Numeric channel-dial HUD and countdown sleep timer (with final-60-second Stay Awake / Cancel alert).
 
 ---
@@ -125,7 +126,8 @@ The Express server ([server.ts](../server.ts), default `PORT=3000`) powers local
 
 [RemoteController.ts](../src/services/RemoteController.ts) intercepts global `keydown` and `focusin` events in the capture phase and exposes `globalRemote`:
 
-- **O(1) Visual Focus Tracking**: `applyVisualFocus()` toggles `.is-focused` only on the previous and next element (zero `querySelectorAll` sweeps) and `focusWinner()` batches DOM geometry reads before mutating classes/focus to prevent Chromium 53 layout thrashing.
+- **O(1) Visual Focus Tracking & Held-Key Coalescing**: `applyVisualFocus()` toggles `.is-focused` only on the previous and next element (zero `querySelectorAll` sweeps), `focusWinner()` batches DOM geometry reads before mutating classes/focus to prevent Chromium 53 layout thrashing, and held directional key-repeats are coalesced at `50 ms` while single taps and direction switches execute at `0 ms`.
+- **EPG & Logo Performance**: [EpgGuide.tsx](../src/components/Epg/EpgGuide.tsx) pre-indexes genuine programs by `channelId` in `O(P)` (`buildProgramsByChannelMap`), strictly rejecting synthetic `prog-gen-*` / `Block #N` entries (`isGenuineGuideProgram`), while [ChannelLogo.tsx](../src/components/Common/ChannelLogo.tsx) maintains a bounded `2,000`-entry LRU failed-URL cache to avoid repeat dead-URL lookups.
 - **Pane-Aware Navigation**: Supports `[data-tv-pane="sidebar"]` and `[data-tv-pane="content"]`, jumping between panes cleanly when hitting list boundaries and honoring `[data-tv-primary-focus="true"]` and `[data-tv-active="true"]`.
 - **Modal Focus Scoping**: Automatically traps D-pad movement inside the topmost `[role="dialog"], [data-tv-modal="true"], .tv-modal-container` overlay.
 - **Simulated Remote Events**: `emitSimulated()` dispatches synthetic `RemoteEvent` actions for [RemoteSimModal.tsx](../src/components/Navigation/RemoteSimModal.tsx).

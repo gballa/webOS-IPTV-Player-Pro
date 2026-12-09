@@ -24,10 +24,10 @@
 
 - **First-Run Onboarding, Single-Column Forms & In-Place Playlist Editing** — Instant inline `#boot-splash` into `PlaylistOnboardingScreen` and `SettingsView`, featuring D-pad-friendly single-column `<SettingRowInput />` forms (`1 → 2 → 3 → Submit`), full in-place **Edit / Reload / Delete** for Xtream Codes, M3U URLs, Authenticated JSON Portals (`config.php` + custom headers), and local `.m3u/.m3u8` files, plus zero-remote **Mobile QR Companion** setup & phone-side playlist editing.
 - **Zero-Remote Mobile QR Setup (`Web` + `LG webOS`)** — Scan the on-screen QR code (`http://<lan-ip>:<port>/companion?pin=XXXX`) with your smartphone camera on the same Wi-Fi to paste URLs, enter Xtream/JSON Portal credentials, upload `.m3u` files, or edit existing TV playlists from your phone keyboard — automatically syncing to the TV with live round-trip status.
-- **10-Foot Living-Room UI & Cinema Player** — Ships in `easy` (5-card Smarters-style launcher) and `classic` (`TopNavBar` + dashboard rows) home modes, 3-column Live TV browser, clutter-free zero-blur gradient player HUD, fluid TV font scaling (`85%`–`150%`), 4 themes, 8 accents, 2 densities, and zero `backdrop-blur` compositing for smooth 60fps performance on webOS 4+ / Chromium 53 GPUs.
-- **10-Language Localization** — Full UI coverage across `en`, `sq`, `el`, `pl`, `es`, `fr`, `da`, `fi`, `de`, and `cs` (`789` compile-time-verified keys per locale), lazy language chunk loading, and automatic webOS/browser locale detection.
-- **4-Engine Playback & Auto-Recovery** — Switches seamlessly between `native` (4K/HDR/Atmos hardware `<video>`), `hls.js`, `mpegts.js`, and `shaka-player`, backed by a ~3s stall watchdog with 3-step recovery (playhead nudge → DNS proxy hot-swap → direct IPv4 bypass) and auto-next fallback.
-- **Smart DNS, Web Workers & Privacy** — Built-in `DnsService` (`smart`, `local_proxy`, `ip_direct`, `custom_relay` Cloudflare Worker, DoH + Luna Bus DNS), 4 MB chunked M3U parsing (`100k+` channels under ~20 MB RAM), pruned XMLTV EPG workers, IMDb enrichment, LAN QR companion (`:8080`), parental PIN lock (`0000`), and sleep timer — with all credentials and IndexedDB caches stored strictly on-device.
+- **10-Foot Living-Room UI & Cinema Player** — Ships in `easy` (5-card Smarters-style launcher) and redesigned `classic` home modes (with `TopNavBar` shown on secondary tabs `vod`, `series`, `settings`, `epg`), 4-column Live TV browser, 4-layout **Radio Stage** (`RadioStageView`), clutter-free zero-blur gradient player HUD, non-blocking `TvToast` notifications, fluid TV font scaling (`85%`–`150%`), 4 themes, 8 accents, 2 densities, and zero `backdrop-blur` compositing for smooth 60fps performance on webOS 4+ / Chromium 53 GPUs.
+- **10-Language Localization** — Full UI coverage across `en`, `sq`, `el`, `pl`, `es`, `fr`, `da`, `fi`, `de`, and `cs` (`815` compile-time-verified keys per locale), lazy language chunk loading, and automatic webOS/browser locale detection.
+- **4-Engine Playback, Radio Stage & Auto-Recovery** — Switches seamlessly between `native` (4K/HDR/Atmos hardware `<video>`), `hls.js`, `mpegts.js`, and `shaka-player`, backed by a ~3s stall watchdog with 3-step recovery (playhead nudge → DNS proxy hot-swap → direct IPv4 bypass), auto-next fallback, and `ChunkLoadBoundary` boot/chunk recovery.
+- **Smart DNS, Parental Lock & Privacy** — Built-in `DnsService` (`smart`, `local_proxy`, `ip_direct`, `custom_relay` Cloudflare Worker, DoH + Luna Bus DNS), 4 MB chunked M3U parsing (`100k+` channels under ~20 MB RAM), O(1)-indexed XMLTV EPG workers, IMDb enrichment, LAN QR companion (`:8080`), default-on `ParentalService` PIN lock (`0000`) across channels/categories/VODs, and sleep timer — with all credentials and IndexedDB caches stored strictly on-device.
 
 ---
 
@@ -52,6 +52,7 @@ npm run lint   # Runs tsc --noEmit (verifies code & all 10 i18n locales)
 | `npm run build` | Compile Chromium 53 / webOS `file://` bundle into `dist/` |
 | `npm run package:ipk` | Generate `com.theiptvplayerpro.app_1.0.0_all.ipk` |
 | `npm run lint` | Run TypeScript type checks (`tsc --noEmit`) |
+| `npm test` | Run unit & integration test suites (`tests/*.test.ts`) |
 | `npm run clean` | Remove `dist/` and `server.js` |
 
 ---
@@ -114,7 +115,7 @@ luna-send-pub -n -u palm://com.webos.applicationManager/launch \
 | **0 – 9** | `48`–`57` | `0`–`9` / Numpad | Direct channel dial (`1–7` inside Quick Switcher) |
 | **App Shortcuts** | — | `Q` · `H` · `[` `]` | Quick Switcher · Home · Prev/Next Tab |
 
-> Switch **Home Layout** to `Classic` in **Settings → Theme** (or the Home footer) to access the **Remote Sim** overlay in `TopNavBar`. See [Streaming Engine, DNS & Remote Navigation](docs/streaming-and-navigation.md) for the full 6-view action matrix.
+> Switch **Home Layout** to `Classic` in **Settings → Theme** (or the Home footer), and press `Q` on a keyboard or use the **Remote** simulator to test all shortcuts. See [Streaming Engine, DNS & Remote Navigation](docs/streaming-and-navigation.md) for the full 6-view action matrix.
 
 ---
 
@@ -139,12 +140,13 @@ webOS-IPTV-Player-Pro/
 ├── docs/                     # Architecture, streaming, UI/i18n, and build guides
 ├── public/                   # Static assets, logo.svg, and manifest copies
 ├── src/
-│   ├── components/           # Common, Epg, Home, LiveTv, Navigation, Onboarding, Player, Settings, Vod
-│   ├── hooks/                # useSpatialNav
-│   ├── i18n/                 # Context, utils, types (789 keys), 10 lazy-loaded locales
-│   ├── services/             # PlaybackEngine, RemoteController, DnsService, StorageService, Parsers, LAN QR
+│   ├── components/           # Common (ChunkLoadBoundary, TvToast, PinEntryModal), Epg, Home, LiveTv, Navigation, Onboarding, Player (RadioStageView, OSD), Settings, Vod
+│   ├── hooks/                # useSpatialNav (legacy)
+│   ├── i18n/                 # Context, utils, types (815 keys), 10 lazy-loaded locales
+│   ├── services/             # PlaybackEngine, RemoteController, DnsService, ParentalService, StorageService, Parsers, LAN QR
 │   ├── types/                # TypeScript domain definitions
 │   └── workers/              # epg-worker.ts, playlist-worker.ts
+├── tests/                    # Automated unit & integration suites (companion, proxy, parental, EPG, performance)
 ├── appinfo.json              # webOS manifest (com.theiptvplayerpro.app v1.0.0)
 ├── build.sh                  # Type-check -> Vite build -> icons -> IPK (+ --install)
 ├── generate-icons.mjs        # Icon validation & public/ sync

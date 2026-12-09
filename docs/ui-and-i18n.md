@@ -72,7 +72,14 @@ All four primary multi-pane views share the exact same sidebar token (`--tv-side
 ### Easy vs. Classic Home Layout (`homeLayout` in `HomeScreen.tsx`)
 
 - **`easy`** *(Default)*: Smarters Pro-style 5-card launcher grid (**Live TV**, **Movies**, **Series**, **Settings**, **Playlists**) with `.smarters-bg-canvas` geometric accents, compact header utilities, and bottom status pills (playlist refresh, engine/DNS badge, LAN QR modal, quick-dial, sleep timer, layout toggle). `TopNavBar` is hidden, and [HomeScreen.tsx](../src/components/Home/HomeScreen.tsx) skips computing `favoriteChannels`, `recentChannels`, and `scheduleMap` to save main-thread CPU on large catalogs.
-- **`classic`**: Enables [TopNavBar.tsx](../src/components/Navigation/TopNavBar.tsx) (which includes the `RemoteSimModal` trigger button, global search button, and quick switcher button) on non-`live`/non-`favorites` tabs, along with classic dashboard channel/EPG/VOD rows.
+- **`classic`**: Redesigned full-screen Classic Home (`HomeScreen.tsx`) with Spotlight hero, category filters, and recent/live rows; [TopNavBar.tsx](../src/components/Navigation/TopNavBar.tsx) (`4.25rem` Brand + 5-tab dock + Clock) is shown on secondary Classic tabs (`vod`, `series`, `settings`, `epg`) and hidden on `home`, `live`, and `favorites`.
+
+### Additional Living-Room UX Components
+
+- **Radio Stage ([RadioStageView.tsx](../src/components/Player/RadioStageView.tsx))**: Dedicated audio-only stage with 4 selectable visual layouts (`radioInterface` persisted via `StorageService`) for radio streams (`isRadioStreamChannel`).
+- **Non-Blocking Toast System ([TvToastContext.tsx](../src/components/Common/TvToastContext.tsx), [TvToast.tsx](../src/components/Common/TvToast.tsx))**: Context-driven 10-foot toast notifications (`info`, `success`, `error`, `warning`) with top/bottom placement and auto-dismissal.
+- **Parental Lock ([ParentalService.ts](../src/services/ParentalService.ts), [PinEntryModal.tsx](../src/components/Common/PinEntryModal.tsx))**: Enabled by default (`parentalControlActive: true`, default PIN `0000`) to lock Adult/18+/XXX channels, categories, and VOD items until unlocked for the session.
+- **Chunk & Boot Recovery ([ChunkLoadBoundary.tsx](../src/components/Common/ChunkLoadBoundary.tsx))**: Wraps lazy-loaded routes to catch chunk-load failures and offer one-click reload/recovery on webOS TVs.
 
 ---
 
@@ -117,16 +124,16 @@ flowchart LR
 
 | Code | BCP-47 | English Name | Native Name | Region Badge | Bundle Strategy | Keys |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`en`** | `en-US` | English | English | `EN` | Eager (main bundle) | 789 |
-| **`sq`** | `sq-AL` | Albanian | Shqip | `SQ` | Lazy chunk | 789 |
-| **`el`** | `el-GR` | Greek | Ελληνικά | `EL` | Lazy chunk | 789 |
-| **`pl`** | `pl-PL` | Polish | Polski | `PL` | Lazy chunk | 789 |
-| **`es`** | `es-ES` | Spanish | Español | `ES` | Lazy chunk | 789 |
-| **`fr`** | `fr-FR` | French | Français | `FR` | Lazy chunk | 789 |
-| **`da`** | `da-DK` | Danish | Dansk | `DA` | Lazy chunk | 789 |
-| **`fi`** | `fi-FI` | Finnish | Suomi | `FI` | Lazy chunk | 789 |
-| **`de`** | `de-DE` | German | Deutsch | `DE` | Lazy chunk | 789 |
-| **`cs`** | `cs-CZ` | Czech | Čeština | `CS` | Lazy chunk (`cz` alias supported) | 789 |
+| **`en`** | `en-US` | English | English | `EN` | Eager (main bundle) | 815 |
+| **`sq`** | `sq-AL` | Albanian | Shqip | `SQ` | Lazy chunk | 815 |
+| **`el`** | `el-GR` | Greek | Ελληνικά | `EL` | Lazy chunk | 815 |
+| **`pl`** | `pl-PL` | Polish | Polski | `PL` | Lazy chunk | 815 |
+| **`es`** | `es-ES` | Spanish | Español | `ES` | Lazy chunk | 815 |
+| **`fr`** | `fr-FR` | French | Français | `FR` | Lazy chunk | 815 |
+| **`da`** | `da-DK` | Danish | Dansk | `DA` | Lazy chunk | 815 |
+| **`fi`** | `fi-FI` | Finnish | Suomi | `FI` | Lazy chunk | 815 |
+| **`de`** | `de-DE` | German | Deutsch | `DE` | Lazy chunk | 815 |
+| **`cs`** | `cs-CZ` | Czech | Čeština | `CS` | Lazy chunk (`cz` alias supported) | 815 |
 
 ### Key Guarantees & API
 

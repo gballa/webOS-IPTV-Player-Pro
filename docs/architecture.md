@@ -51,8 +51,9 @@ flowchart TD
 
 | Layer | Key Modules | Responsibility |
 | :--- | :--- | :--- |
-| **App Shell & State** | [App.tsx](../src/App.tsx), [iptv.ts](../src/types/iptv.ts) | Orchestrates two-stage boot, onboarding gate, lazy route loading, global remote shortcuts, sleep timer, and parental PIN checks. |
-| **Playback & Networking** | [PlaybackEngine.ts](../src/services/PlaybackEngine.ts), [DnsService.ts](../src/services/DnsService.ts), [XtreamService.ts](../src/services/XtreamService.ts) | Hardware-first 4-engine video pipeline, 3-step stall recovery watchdog, DoH/UDP DNS resolution, and anti-block proxy routing. |
+| **App Shell & State** | [App.tsx](../src/App.tsx), [ChunkLoadBoundary.tsx](../src/components/Common/ChunkLoadBoundary.tsx), [TvToastContext.tsx](../src/components/Common/TvToastContext.tsx), [iptv.ts](../src/types/iptv.ts) | Orchestrates two-stage boot, chunk-load error recovery, onboarding gate, lazy route loading, global remote shortcuts, sleep timer, and non-blocking `TvToast` notifications. |
+| **Playback & Networking** | [PlaybackEngine.ts](../src/services/PlaybackEngine.ts), [RadioStageView.tsx](../src/components/Player/RadioStageView.tsx), [DnsService.ts](../src/services/DnsService.ts), [XtreamService.ts](../src/services/XtreamService.ts) | Hardware-first 4-engine video pipeline, 4-layout Radio Stage for audio-only streams, 3-step stall recovery watchdog, DoH/UDP DNS resolution, and anti-block proxy routing. |
+| **Parental & Access Control** | [ParentalService.ts](../src/services/ParentalService.ts), [PinEntryModal.tsx](../src/components/Common/PinEntryModal.tsx) | Default-on adult/18+/XXX filtering and session-based PIN unlock across Live TV, `ChannelQuickPicker`, `EpgGuide`, `VodBrowser`, and `HomeScreen`. |
 | **10-Foot UI & i18n** | [index.css](../src/index.css), [I18nContext.tsx](../src/i18n/I18nContext.tsx), [HomeScreen.tsx](../src/components/Home/HomeScreen.tsx) | Fluid `clamp()` scaling, Easy vs. Classic Home layouts, unified 22% sidebar views, and 10-locale lazy-loaded translations. |
 | **Catalog & Memory** | [StreamingPlaylistParser.ts](../src/services/StreamingPlaylistParser.ts), [IndexedDbService.ts](../src/services/IndexedDbService.ts), [CacheManagerService.ts](../src/services/CacheManagerService.ts) | 4 MB streaming M3U ingestion, chunked IndexedDB persistence, scheduled EPG/image pruning, and virtualized lists/grids. |
 | **LAN & TV Integration** | [LanCompanionService.ts](../src/services/LanCompanionService.ts), [service.js](../bundled-service/service.js), [server.ts](../server.ts) | Mobile QR pairing, M3U upload & Xtream credential push, local DNS/stream proxy, and `/api/chat` Gemini endpoint. |
@@ -90,7 +91,7 @@ sequenceDiagram
 ### Key Boot & Onboarding Details
 
 - **Synchronous Locale Hydration ([main.tsx](../src/main.tsx))**: Reads `StorageService.getSettings().activeLanguage` before `createRoot(...).render()` and passes it to `<I18nProvider initialLocale={...}>` so non-English TVs never flash English on boot.
-- **Boot Safety & Minimum Beat ([App.tsx](../src/App.tsx))**: Removes `#boot-splash` on mount, shows `LoadingScreen` (`variant="fullscreen"`), hydrates IndexedDB stores with an `850 ms` safety timeout and `420 ms` minimum visual beat, then fades out over `260 ms`.
+- **Boot Safety, Chunk Recovery & Minimum Beat ([App.tsx](../src/App.tsx), [ChunkLoadBoundary.tsx](../src/components/Common/ChunkLoadBoundary.tsx))**: Removes `#boot-splash` on mount, shows `LoadingScreen` (`variant="fullscreen"`), hydrates IndexedDB stores with an `850 ms` safety timeout and `420 ms` minimum visual beat, and wraps lazy routes in `ChunkLoadBoundary` to recover gracefully from stale chunk or boot failures.
 - **Idle Prefetching ([App.tsx](../src/App.tsx))**: Uses `requestIdleCallback` (with `600 ms` timeout, or `160 ms` `setTimeout` fallback) to preload lazy route chunks (`ChannelBrowser`, `VodBrowser`, `SettingsView`, `EpgGuide`, `VideoPlayer`, `QuickPageSwitcher`, `PinEntryModal`, `SearchModal`).
 - **Onboarding Gate ([PlaylistOnboardingScreen.tsx](../src/components/Onboarding/PlaylistOnboardingScreen.tsx), [StorageService.ts](../src/services/StorageService.ts))**: `StorageService.isOnboardingCompleted()` returns `true` only if `webos_iptv_onboarding_completed_v1 === 'true'` or a non-`default-curated` playlist is stored. Otherwise, the split-pane onboarding screen offers:
   - Left pane: Branding, live language quick-cycle across the 10 locales, and **Skip to Demo**.
@@ -123,9 +124,21 @@ sequenceDiagram
 ## 5. Component & Service Organization Notes
 
 - **Navigation Modules ([src/components/Navigation/](../src/components/Navigation/))**:
-  - `TopNavBar.tsx` is rendered only when `settings.homeLayout === 'classic' && activeTab !== 'live' && activeTab !== 'favorites'`. It hosts the **Remote Simulator** trigger (`RemoteSimModal.tsx`), Search trigger (`SearchModal.tsx`), and Quick Switcher trigger (`QuickPageSwitcher.tsx`, also bound to keyboard `Q`).
-  - `BottomPageDock.tsx` is currently a `null`-returning compatibility stub.
+  - `TopNavBar.tsx` is rendered only when `settings.homeLayout === 'classic' && activeTab !== 'home' && activeTab !== 'live' && activeTab !== 'favorites'` (hidden on Easy Home, Classic Home, and Live TV/Favorites). It displays a compact Brand badge, the 5-tab navigation dock (`home`, `live`, `vod`, `series`, `settings`), and the live digital clock.
+  - `RemoteSimModal.tsx`, `SearchModal.tsx`, and `QuickPageSwitcher.tsx` (bound to `Q`) remain accessible via global keyboard/remote shortcuts and Home/Settings controls.
+  - `BottomPageDock.tsx` and `src/hooks/useSpatialNav.ts` are legacy/unused stubs retained for compatibility.
   - `AiChatModal.tsx` and [AiService.ts](../src/services/AiService.ts) implement the multi-role Gemini chat UI (`concierge`, `tech`, `sports`) backed by `POST /api/chat` in [server.ts](../server.ts); `AiChatModal` is not currently mounted in [App.tsx](../src/App.tsx).
+
+---
+
+## 6. Automated Testing (`tests/`)
+
+Run `npm test` (`node --import tsx --test tests/*.test.ts`) to execute all 5 test suites covering:
+- `companion-core.test.ts` — Mobile QR pairing, masked playlist sync, and job pipeline.
+- `json-portal-and-proxy.test.ts` — Stage 1 JSON bootstrap, `#EXTVLCOPT`/`#KODIPROP` directives, `proxyCore.js` wrapper sniffing, SSRF guard, and redirect header scoping.
+- `parental-adult-lock.test.ts` — `ParentalService` default-on adult lock, PIN unlock, and `ChannelQuickPicker` filtering.
+- `tv-performance-optimizations.test.ts` — `EpgGuide` O(1) pre-indexing, `ChannelLogo` bounded 2,000-entry LRU cache, `RemoteController` 50 ms key coalescing, `PlaybackEngine` teardown/engine routing, `RadioStageView` layouts, and webOS CSS invariants.
+- `vod-xtream-and-hygiene.test.ts` — Xtream VOD/Series group fidelity and `StreamingPlaylistParser` M3U VOD parsing.
 
 ---
 

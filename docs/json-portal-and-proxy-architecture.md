@@ -55,7 +55,7 @@ webOS 4.0 ships Node.js `v6.11` / `v8.12`. [proxyCore.js](../bundled-service/pro
 Many IPTV portals sign URLs with single-use tokens (`&signature=...` or `Cookie: passport=...`). Issuing a separate `HEAD`/`GET` preflight probe from the browser before `<video>` loads the stream would invalidate the token and double channel-zapping latency.
 1. `PlaybackEngine` assigns `/api/dns/proxy/stream.m3u8?sid=<12hex>&ctx=<b64url>&url=<encoded>` **directly** to `Native HTML5` (`video.src`, keeping `playbackRate === 1.0`).
 2. `proxyCore.js` peeks the first `4 KB` on that single upstream connection, rewrites disguised `.js`/`.php` `#EXTM3U` manifests (including recursive child wrappers and `#EXT-X-KEY` URIs) using compact `?sid=<12hex>` links, and returns `Content-Type: application/vnd.apple.mpegurl` so webOS hardware GStreamer decodes HEVC/HDR/Dolby Atmos directly.
-3. Only if `<video>` fires an error does `PlaybackEngine` read `GET /api/dns/proxy-last-status?sid=<12hex>` from local proxy RAM (`0` extra upstream hits) to display the **Channel Signal Offline** banner (`SINJALIMUNGON.ts`) or cascade directly to `mpegts.js` / `Shaka Player`.
+3. Only if `<video>` fires an error does `PlaybackEngine` read `GET /api/dns/proxy-last-status?sid=<12hex>` from local proxy RAM (`0` extra upstream hits) to display the **Channel Signal Offline** banner (`SINJALIMUNGON.ts`) or cascade directly to `mpegts.js` / `Shaka Player`. Upstream connection errors and transient upstream resets in `proxyCore.js` are retried and surfaced cleanly with structured proxy diagnostics.
 
 ---
 

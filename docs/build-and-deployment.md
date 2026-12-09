@@ -62,6 +62,7 @@ Every generated `.css` asset passes through `processCssForWebos()` in [vite.conf
 | **`npm run dev`** | `tsx server.ts` | Starts Express + Vite middleware dev server on `http://0.0.0.0:3000`. |
 | **`npm start`** | `node server.ts` | Runs `server.ts` directly (set `NODE_ENV=production` to serve `dist/`). |
 | **`npm run lint`** | `tsc --noEmit` | Type-checks all TypeScript sources and i18n `TranslationDictionary` parity. |
+| **`npm test`** | `node --import tsx --test tests/*.test.ts` | Runs all 5 automated test suites (companion, proxy, parental lock, performance, VOD/Xtream). |
 | **`npm run build`** | `vite build` | Produces `dist/` with Chromium 53 legacy JS and downgraded CSS. |
 | **`npm run package:ipk`** | `node package-ipk.mjs` | Packages `dist/`, icons, `appinfo.json`, and `bundled-service/` into an `.ipk`. |
 | **`npm run preview`** | `vite preview` | Previews the built `dist/` bundle locally. |
