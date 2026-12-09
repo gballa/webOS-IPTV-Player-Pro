@@ -1649,8 +1649,8 @@ export default function App() {
         </Suspense>
       ) : (
         <>
-          {/* Top 10-Foot Navigation Bar (Hidden in Simple/Easy Layout and in Live TV full-screen browser) */}
-          {settings.homeLayout === 'classic' && activeTab !== 'live' && activeTab !== 'favorites' && (
+          {/* Top 10-Foot Navigation Bar (Hidden in Simple/Easy Layout, Classic Home, and Live TV) */}
+          {settings.homeLayout === 'classic' && activeTab !== 'home' && activeTab !== 'live' && activeTab !== 'favorites' && (
             <TopNavBar
               activeTab={activeTab}
               onTabChange={(tab) => {
