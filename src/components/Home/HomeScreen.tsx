@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   Cpu,
   Wifi,
+  Columns2,
 } from 'lucide-react';
 import { ChannelLogo } from '../Common/ChannelLogo';
 import { useToast } from '../Common/TvToastContext';
@@ -52,6 +53,8 @@ interface HomeScreenProps {
   onSetSleepTimer?: (minutes: number) => void;
   onCancelSleepTimer?: () => void;
   onRefreshActivePlaylist?: () => Promise<void>;
+  onOpenMultiView?: () => void;
+  onResumeFullscreen?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
@@ -74,11 +77,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   onSetSleepTimer,
   onCancelSleepTimer,
   onRefreshActivePlaylist,
+  onOpenMultiView,
+  onResumeFullscreen,
 }) => {
   const { t, locale, formatDate, formatTime, formatNumber } = useTranslation();
   const { showToast } = useToast();
   const isEasyLayout = (settings.homeLayout || 'easy') === 'easy';
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [smartChip, setSmartChip] = useState<'continue' | 'favorites' | 'sports' | 'uhd' | 'radio'>('continue');
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
   const [currentDateFormatted, setCurrentDateFormatted] = useState<string>('');
   const [currentDateStr, setCurrentDateStr] = useState<string>('');
@@ -152,6 +158,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   );
 
   const featuredLiveChannel = currentChannel || channels[0] || null;
+
+  const smartCards = useMemo(() => {
+    if (isEasyLayout) return [] as Channel[];
+    let pool: Channel[] = [];
+    if (smartChip === 'favorites') {
+      pool = favoriteChannels;
+    } else if (smartChip === 'sports') {
+      pool = channels.filter((c) => /sport|espn|fox|bein|sky|dazn|red bull/i.test(`${c.group} ${c.name}`));
+    } else if (smartChip === 'uhd') {
+      pool = channels.filter((c) => c.resolution === '4K' || c.hdr || /4k|uhd|hdr/i.test(c.name));
+    } else if (smartChip === 'radio') {
+      pool = channels.filter((c) => c.isAudioOnly || /radio|fm|music/i.test(`${c.group} ${c.name}`));
+    } else {
+      pool = recentChannels.length > 0 ? recentChannels : channels;
+    }
+    if (pool.length === 0) pool = channels;
+    return pool.slice(0, 4);
+  }, [isEasyLayout, smartChip, favoriteChannels, recentChannels, channels]);
 
   // Precomputed O(1) program lookup map (skipped in Easy layout for zero main-thread overhead)
   const scheduleMap = useMemo(() => {
@@ -721,7 +745,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
           </footer>
         </div>
       ) : (
-        <div className="flex-1 flex flex-col justify-between p-4 sm:p-6 lg:p-7 select-none smarters-bg-canvas text-[var(--tv-text-primary)] relative overflow-hidden h-full">
+        <div className="flex-1 flex flex-col justify-between p-5 sm:p-7 lg:p-8 select-none text-[var(--tv-text-primary)] relative overflow-hidden h-full">
           {/* Subtle Top 2px Refresh Sweep Hairline */}
           {isRefreshing && (
             <div className="absolute inset-x-0 top-0 h-[2px] bg-white/[0.05] overflow-hidden z-20 pointer-events-none">
@@ -735,307 +759,238 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
           )}
 
-          {/* Lightweight Zero-Blur Geometric Background Accents (Chromium 53 Safe) */}
-          <div className="smarters-geo-tile w-96 h-96 -top-24 -left-20 opacity-20" />
-          <div className="smarters-geo-tile w-[30rem] h-[30rem] -bottom-32 -right-24 opacity-15" />
-
-          {/* TOP HEADER BAR: Brand Left | Search + Date + Clock Right */}
-          <header className="relative z-10 flex items-center justify-between gap-4 px-1 pb-3 shrink-0">
-            <div className="flex items-center space-x-3.5 min-w-0">
-              <img
-                src="./assets/largeIcon.png"
-                alt={t('common.appFullName')}
-                className="w-11 h-11 lg:w-12 lg:h-12 object-contain drop-shadow-md shrink-0"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = './assets/icon.png';
-                }}
-              />
-              <div className="flex items-center space-x-2.5 min-w-0">
-                <h1 className="text-xl lg:text-2xl font-black text-white tracking-tight leading-none truncate">
-                  {t('common.appName')}
-                </h1>
-                <span className="px-2.5 py-0.5 rounded-md bg-[var(--tv-accent)] text-black text-xs font-black uppercase tracking-wider shrink-0">
-                  {t('common.proBadge')}
-                </span>
-              </div>
+          {/* TOP-RIGHT FLOATING MINIMAL STATUS PILL */}
+          <header className="relative z-10 flex items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[#0b1220]/90 border border-white/15 text-xs font-bold text-zinc-200">
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              <span className="truncate max-w-[16rem]">
+                {activePlaylist ? activePlaylist.name : t('common.appFullName')}
+              </span>
+              <span className="text-zinc-500">·</span>
+              <span className="font-mono text-[var(--tv-accent)]">{formatNumber(channels.length)} ch</span>
             </div>
 
-            <div className="flex items-center space-x-3 shrink-0">
+            <div className="flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#0b1220]/90 border border-white/15 shadow-lg">
+              {featuredLiveChannel && (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span className="text-xs font-bold text-zinc-200 hidden sm:inline">
+                    CH #{featuredLiveChannel.num} · {featuredLiveChannel.resolution || 'HD'}
+                  </span>
+                  <span className="text-zinc-600 hidden sm:inline">|</span>
+                </>
+              )}
               <button
                 type="button"
-                onClick={onOpenSearch}
-                className="tv-focusable w-11 h-11 rounded-full bg-[var(--smarters-surface)] border border-white/15 hover:border-white/40 flex items-center justify-center text-white cursor-pointer transition-colors"
-                title={t('home.headerSearchTooltip')}
-                aria-label={t('common.search')}
+                onClick={() => setIsLanModalOpen(true)}
+                className="tv-focusable px-2 py-0.5 rounded-lg text-xs font-black text-[var(--tv-accent)] hover:bg-white/10 cursor-pointer"
+                title={t('home.lanSetupLabel', { port: settings.lanPort || 8080 })}
               >
-                <TvSearchIcon className="w-5 h-5" />
+                LAN
               </button>
-
-              <div className="flex items-center space-x-3 px-4 py-2 rounded-2xl bg-[var(--smarters-surface)] border border-white/12 shadow-sm">
-                <span className="text-xs sm:text-sm font-semibold text-zinc-300 hidden sm:inline">
-                  {currentDateStr || t('live.today')}
-                </span>
-                <span className="text-zinc-600 hidden sm:inline">|</span>
-                <span className="font-mono text-xl sm:text-2xl font-black text-white tracking-wider leading-none">
-                  {currentTimeStr || '00:00'}
-                </span>
-              </div>
+              <span className="text-zinc-600">|</span>
+              <span className="text-xs font-semibold text-zinc-300 hidden md:inline">
+                {currentDateStr || t('live.today')}
+              </span>
+              <span className="font-mono text-base sm:text-lg font-black text-white tracking-wider leading-none">
+                {currentTimeStr || '00:00'}
+              </span>
             </div>
           </header>
 
-          {/* MAIN 2-COLUMN DASHBOARD */}
-          <div className="relative z-10 flex-1 min-h-0 flex flex-col md:flex-row gap-4 lg:gap-5">
-            {/* LEFT COLUMN: Framed Navigation Sidebar + Status Pills */}
-            <aside className="w-full md:w-[25%] md:min-w-[16rem] md:max-w-[21rem] flex flex-col justify-between gap-3 min-h-0 shrink-0">
-              <nav
-                aria-label="Home Navigation"
-                className="flex-1 min-h-0 overflow-y-auto rounded-2xl bg-[var(--smarters-surface)] border border-white/15 p-2.5 space-y-1.5 shadow-xl"
-              >
-                {[
-                  {
-                    id: 'live',
-                    label: t('home.cardLiveTitle'),
-                    icon: <TvLiveIcon className="w-5 h-5" />,
-                    badge: formatNumber(channels.length),
-                    primary: true,
-                    onClick: () => onNavigateTab('live'),
-                  },
-                  {
-                    id: 'vod',
-                    label: t('home.cardMoviesTitle'),
-                    icon: <TvMoviesIcon className="w-5 h-5" />,
-                    badge: movieCount > 0 ? formatNumber(movieCount) : undefined,
-                    onClick: () => onNavigateTab('vod'),
-                  },
-                  {
-                    id: 'series',
-                    label: t('home.cardSeriesTitle'),
-                    icon: <TvSeriesIcon className="w-5 h-5" />,
-                    badge: seriesCount > 0 ? formatNumber(seriesCount) : undefined,
-                    onClick: () => onNavigateTab('series'),
-                  },
-                  {
-                    id: 'playlists',
-                    label: t('home.cardPlaylistsTitle'),
-                    icon: <TvPlaylistsIcon className="w-5 h-5" />,
-                    badge: playlists.length > 0 ? formatNumber(playlists.length) : undefined,
-                    onClick: () => {
-                      if (onOpenSettingsSection) onOpenSettingsSection('playlists');
-                      else onNavigateTab('settings');
-                    },
-                  },
-                  {
-                    id: 'epg',
-                    label: t('epg.title'),
-                    icon: <TvGuideIcon className="w-5 h-5" />,
-                    onClick: () => onNavigateTab('epg'),
-                  },
-                  {
-                    id: 'settings',
-                    label: t('home.cardSettingsTitle'),
-                    icon: <TvSettingsIcon className="w-5 h-5" />,
-                    onClick: () => onNavigateTab('settings'),
-                  },
-                  {
-                    id: 'jump',
-                    label: t('home.channelJumpLabel'),
-                    icon: <Hash className="w-5 h-5" />,
-                    onClick: () => setIsChannelJumpOpen(true),
-                  },
-                  {
-                    id: 'reload',
-                    label: t('settings.sources.reload'),
-                    icon: <RefreshCw className={`w-5 h-5 ${isRefreshing ? 'animate-spin' : ''}`} />,
-                    onClick: () => void handleRefresh(),
-                  },
-                ].map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-tv-autofocus={item.primary ? 'true' : undefined}
-                    onClick={item.onClick}
-                    className={`tv-focusable w-full px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                      item.primary
-                        ? 'bg-[var(--tv-accent)] text-black font-black shadow-md'
-                        : 'bg-white/[0.04] hover:bg-white/[0.1] border border-white/8 text-white font-bold'
-                    }`}
-                  >
-                    <div className="flex items-center space-x-3 min-w-0">
-                      <span className={`shrink-0 ${item.primary ? 'text-black' : 'text-[var(--tv-accent)]'}`}>
-                        {item.icon}
-                      </span>
-                      <span className="text-sm sm:text-base truncate">{item.label}</span>
-                    </div>
-                    {item.badge && (
-                      <span
-                        className={`px-2 py-0.5 rounded-md font-mono text-xs font-black shrink-0 ${
-                          item.primary ? 'bg-black/20 text-black' : 'bg-white/10 text-zinc-200'
-                        }`}
-                      >
-                        {item.badge}
+          {/* LIVE-FIRST HERO OVERLAY */}
+          <section className="relative z-10 my-auto py-4 max-w-4xl space-y-4">
+            {(() => {
+              const heroCh = featuredLiveChannel;
+              const heroProg = heroCh ? getProgramInfo(heroCh.id) : null;
+              return (
+                <>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="px-3 py-1 rounded-full bg-red-500/20 border border-red-500/50 text-red-200 text-xs font-black flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-red-500" />
+                      <span>ON AIR NOW</span>
+                    </span>
+                    {heroCh && (
+                      <span className="px-3 py-1 rounded-full bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] text-[var(--tv-accent)] text-xs font-bold">
+                        #{heroCh.num} · {heroCh.name} · {heroCh.resolution || 'HD'}
                       </span>
                     )}
-                  </button>
-                ))}
-              </nav>
-
-              {/* Bottom-Left Playlist & Status Pills */}
-              <div className="space-y-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenSettingsSection) onOpenSettingsSection('playlists');
-                    else onNavigateTab('settings');
-                  }}
-                  className="tv-focusable w-full px-3.5 py-2.5 rounded-xl bg-[var(--smarters-surface)] border border-white/12 hover:border-white/30 flex items-center justify-between gap-2 text-left cursor-pointer"
-                >
-                  <div className="flex items-center space-x-2.5 min-w-0">
-                    <TvPlaylistsIcon className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
-                    <span className="text-xs sm:text-sm font-bold text-white truncate">
-                      {activePlaylist ? activePlaylist.name : t('common.appFullName')}
-                    </span>
                   </div>
-                  <span className="font-mono text-xs text-zinc-300 shrink-0">
-                    {formatNumber(channels.length)}
-                  </span>
-                </button>
 
-                <div className="px-3.5 py-2 rounded-xl bg-[var(--smarters-surface)] border border-white/12 flex items-center space-x-2 text-xs font-semibold text-zinc-300">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="truncate">
-                    Status: <strong className="text-emerald-300">{t('common.online')}</strong>
-                  </span>
-                </div>
-              </div>
-            </aside>
-
-            {/* RIGHT COLUMN: Featured Live Channels Showcase + Bottom System Pills */}
-            <section className="flex-1 min-w-0 flex flex-col justify-between gap-3 min-h-0">
-              <div className="flex-1 min-h-0 rounded-2xl bg-[var(--smarters-surface)] border border-white/15 p-4 sm:p-5 flex flex-col justify-between shadow-xl">
-                <div className="flex items-center justify-between gap-3 pb-3 shrink-0">
-                  <div className="flex items-center space-x-2.5 min-w-0">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
-                    <h2 className="text-base sm:text-lg font-black text-white tracking-tight truncate">
-                      {t('home.playingNow')}
-                    </h2>
+                  <div className="space-y-2">
+                    <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-white tracking-tight leading-tight line-clamp-1">
+                      {heroProg?.current?.title || heroCh?.name || t('common.appFullName')}
+                    </h1>
+                    <p className="text-sm sm:text-base text-zinc-300 max-w-2xl line-clamp-2">
+                      {heroProg?.current?.description ||
+                        (heroCh
+                          ? `${heroCh.group || 'Live TV'} · Instant hardware decoding via ${settings.playerEngine.toUpperCase()}`
+                          : t('home.classicLiveDesc'))}
+                    </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('live')}
-                    className="tv-focusable px-3.5 py-1.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-bold text-zinc-200 cursor-pointer shrink-0"
-                  >
-                    {t('home.cardLiveSubtitle', { count: formatNumber(channels.length) })}
-                  </button>
-                </div>
 
-                {channels.length > 0 ? (
-                  <div className="flex-1 min-h-0 grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-                    {channels.slice(0, 4).map((ch, idx) => {
-                      const prog = scheduleMap.get(ch.id)?.current;
-                      const cardGradients = [
-                        'linear-gradient(160deg, #1d4ed8 0%, #0f172a 100%)',
-                        'linear-gradient(160deg, #7c3aed 0%, #0f172a 100%)',
-                        'linear-gradient(160deg, #0f766e 0%, #0f172a 100%)',
-                        'linear-gradient(160deg, #be185d 0%, #0f172a 100%)',
-                      ];
-                      return (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          onClick={() => onSelectChannel(ch, true)}
-                          style={{ background: cardGradients[idx % cardGradients.length] }}
-                          className="tv-card-focus rounded-2xl border border-white/15 p-4 flex flex-col justify-between text-left cursor-pointer shadow-lg overflow-hidden min-h-0"
-                        >
-                          <div className="flex items-center justify-between gap-2 w-full">
-                            <span className="px-2.5 py-0.5 rounded-full bg-black/40 border border-white/15 text-xs font-bold text-emerald-300 flex items-center space-x-1.5 shrink-0">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                              <span>{t('common.live')}</span>
-                            </span>
-                            <span className="font-mono text-xs font-black text-white/85 shrink-0">
-                              #{ch.num}
-                            </span>
-                          </div>
+                  {heroProg && (
+                    <div className="max-w-md space-y-1.5">
+                      <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--tv-accent)]"
+                          style={{ width: `${heroProg.progressPercent}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-xs text-zinc-400 font-semibold">
+                        <span>{heroProg.progressPercent}% elapsed</span>
+                        <span>{heroProg.timeRemainingMin}m remaining</span>
+                      </div>
+                    </div>
+                  )}
 
-                          <div className="flex-1 flex flex-col items-center justify-center py-3 min-h-0">
-                            <ChannelLogo
-                              channelName={ch.name}
-                              logoUrl={ch.logo}
-                              size="lg"
-                              className="w-16 h-16 lg:w-20 lg:h-20 rounded-2xl bg-black/35 border border-white/15 p-2 shadow-md"
-                            />
-                            <div className="mt-3 text-sm sm:text-base font-black text-white text-center line-clamp-2 leading-snug w-full">
-                              {ch.name}
-                            </div>
-                          </div>
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    {heroCh && (
+                      <button
+                        type="button"
+                        data-tv-autofocus="true"
+                        onClick={() => {
+                          if (onResumeFullscreen) onResumeFullscreen();
+                          else onSelectChannel(heroCh, true);
+                        }}
+                        className="tv-focusable px-5 py-3 rounded-xl bg-[var(--tv-accent)] text-black font-black text-sm flex items-center gap-2 shadow-lg cursor-pointer"
+                      >
+                        <Play className="w-4 h-4 fill-black" />
+                        <span>Expand Fullscreen (OK)</span>
+                      </button>
+                    )}
 
-                          <div className="pt-2.5 border-t border-white/15 w-full">
-                            <div className="text-xs font-bold text-white/90 truncate">
-                              {prog ? prog.title : ch.group || 'General'}
-                            </div>
-                            <div className="text-xs text-white/65 truncate mt-0.5 flex items-center space-x-1">
-                              <Play className="w-3 h-3 fill-current shrink-0" />
-                              <span>{ch.resolution || 'HD'}</span>
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center p-6">
-                    <p className="text-sm text-zinc-300 mb-3">{t('home.classicLiveDesc')}</p>
+                    {onOpenMultiView && channels.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={onOpenMultiView}
+                        className="tv-focusable px-4 py-3 rounded-xl bg-[#0f172a]/90 border border-white/20 hover:border-white/40 text-white font-bold text-sm flex items-center gap-2 cursor-pointer"
+                      >
+                        <Columns2 className="w-4 h-4 text-emerald-400" />
+                        <span>2-Ch Multi-View</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => {
-                        if (onOpenSettingsSection) onOpenSettingsSection('playlists');
-                        else onNavigateTab('settings');
-                      }}
-                      className="tv-focusable px-5 py-2.5 rounded-xl bg-[var(--tv-accent)] text-black font-black text-sm cursor-pointer"
+                      onClick={() => onNavigateTab('epg')}
+                      className="tv-focusable px-4 py-3 rounded-xl bg-[#0f172a]/90 border border-white/20 hover:border-white/40 text-white font-bold text-sm flex items-center gap-2 cursor-pointer"
                     >
-                      {t('home.cardPlaylistsTitle')}
+                      <TvGuideIcon className="w-4 h-4 text-[var(--tv-accent)]" />
+                      <span>{t('epg.title')}</span>
                     </button>
                   </div>
-                )}
+                </>
+              );
+            })()}
+          </section>
+
+          {/* ZERO-TYPING SMART CHIPS + INSTANT RESUME & LIVE PEEK STRIP */}
+          <section className="relative z-10 space-y-3 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'continue', label: 'Continue' },
+                    { id: 'favorites', label: `Pinned Favs (${favoriteChannels.length})` },
+                    { id: 'sports', label: 'Live Sports' },
+                    { id: 'uhd', label: '4K HDR' },
+                    { id: 'radio', label: 'Radio Stage' },
+                  ] as const
+                ).map((chip) => {
+                  const active = smartChip === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setSmartChip(chip.id)}
+                      className={`tv-focusable px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--tv-accent)] text-black font-black'
+                          : 'bg-[#0f172a]/85 border border-white/15 text-zinc-200 hover:bg-white/15'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Bottom-Right Hardware & LAN Info Pills */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 shrink-0">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (onOpenSettingsSection) onOpenSettingsSection('engine');
-                    else onNavigateTab('settings');
-                  }}
-                  className="tv-focusable px-4 py-2.5 rounded-xl bg-[var(--smarters-surface)] border border-white/12 hover:border-white/30 flex items-center justify-between gap-3 text-xs sm:text-sm font-mono text-zinc-300 cursor-pointer"
+                  onClick={() => setIsChannelJumpOpen(true)}
+                  className="tv-focusable px-3 py-1.5 rounded-xl bg-[#0f172a]/85 border border-white/15 text-xs font-bold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <div className="flex items-center space-x-2 min-w-0">
-                    <Cpu className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
-                    <span className="truncate">
-                      {t('home.engineLabel')} <strong className="text-white uppercase">{settings.playerEngine}</strong>
-                    </span>
-                  </div>
-                  <span className="truncate text-zinc-400">
-                    {t('home.dnsLabel')}{' '}
-                    <strong className="text-white">
-                      {settings.dnsEnabled === false ? 'DHCP' : settings.primaryDns || '1.1.1.1'}
-                    </strong>
-                  </span>
+                  <Hash className="w-3.5 h-3.5 text-[var(--tv-accent)]" />
+                  <span>{t('home.channelJumpLabel')}</span>
                 </button>
-
                 <button
                   type="button"
-                  onClick={() => setIsLanModalOpen(true)}
-                  className="tv-focusable px-4 py-2.5 rounded-xl bg-[var(--smarters-surface)] border border-white/12 hover:border-white/30 flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold text-zinc-200 cursor-pointer"
+                  onClick={() => setIsSleepModalOpen(true)}
+                  className="tv-focusable px-3 py-1.5 rounded-xl bg-[#0f172a]/85 border border-white/15 text-xs font-bold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <div className="flex items-center space-x-2 min-w-0">
-                    <TvQrIcon className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
-                    <span className="truncate">{t('home.lanSetupLabel', { port: settings.lanPort || 8080 })}</span>
-                  </div>
-                  <Wifi className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <Moon className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{formatSleepMinutes(sleepTimerRemainingSec)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRefresh()}
+                  className="tv-focusable px-3 py-1.5 rounded-xl bg-[#0f172a]/85 border border-white/15 text-xs font-bold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-[var(--tv-accent)] ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span>{t('settings.sources.reload')}</span>
                 </button>
               </div>
-            </section>
-          </div>
+            </div>
+
+            {smartCards.length > 0 && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+                {smartCards.map((ch) => {
+                  const prog = scheduleMap.get(ch.id);
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => onSelectChannel(ch, true)}
+                      className="tv-card-focus rounded-2xl bg-[#0b1220]/90 border border-white/15 p-3.5 flex flex-col justify-between gap-2.5 text-left cursor-pointer shadow-lg overflow-hidden"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-red-500/20 text-red-300 text-[10px] font-black uppercase">
+                          LIVE #{ch.num}
+                        </span>
+                        <span className="text-[10px] font-mono text-zinc-400">
+                          {ch.resolution || 'HD'}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-3 min-w-0">
+                        <ChannelLogo
+                          channelName={ch.name}
+                          logoUrl={ch.logo}
+                          size="sm"
+                          className="w-10 h-10 rounded-xl bg-black/40 border border-white/10 p-1 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-black text-white truncate">{ch.name}</div>
+                          <div className="text-xs text-zinc-400 truncate">
+                            {prog?.current?.title || ch.group || 'Live Broadcast'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--tv-accent)]"
+                          style={{ width: `${prog?.progressPercent ?? 45}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
       )}
 

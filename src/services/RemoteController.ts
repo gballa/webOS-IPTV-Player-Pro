@@ -279,8 +279,22 @@ export class RemoteController {
       typeof current.closest === 'function' ? current.closest<HTMLElement>('[data-tv-pane]') : null;
     const paneType = currentPane?.getAttribute('data-tv-pane');
 
-    // Special case 1: Pressing RIGHT from a left sidebar pane jumps into the top-left primary control of the content pane
-    if (paneType === 'sidebar' && direction === 'RIGHT') {
+    // Special case 1: Pressing RIGHT from Spatial Rail jumps into active Sidebar (if present) or Content/main
+    if (paneType === 'rail' && direction === 'RIGHT') {
+      const sidebarPane = rootScope.querySelector<HTMLElement>('[data-tv-pane="sidebar"]');
+      if (sidebarPane) {
+        const activeSidebarBtn =
+          sidebarPane.querySelector<HTMLElement>('[data-tv-active="true"]') ||
+          sidebarPane.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+        if (activeSidebarBtn && isFocusableCandidate(activeSidebarBtn)) {
+          this.focusWinner(activeSidebarBtn);
+          return;
+        }
+      }
+    }
+
+    // Special case 1b: Pressing RIGHT from a left sidebar pane jumps into the top-left primary control of the content pane
+    if ((paneType === 'sidebar' || paneType === 'rail') && direction === 'RIGHT') {
       const contentPane = rootScope.querySelector<HTMLElement>('[data-tv-pane="content"]');
       if (contentPane) {
         const primaryEl = contentPane.querySelector<HTMLElement>('[data-tv-primary-focus="true"]');
@@ -320,7 +334,8 @@ export class RemoteController {
     // - UP / DOWN inside a [data-tv-pane] stays strictly inside that pane
     // - LEFT / RIGHT inside [data-tv-pane="content"] searches inside content first, then falls back to sidebar on LEFT
     const searchScope =
-      currentPane && (direction === 'UP' || direction === 'DOWN' || paneType === 'content' || paneType === 'sidebar')
+      currentPane &&
+      (direction === 'UP' || direction === 'DOWN' || paneType === 'content' || paneType === 'sidebar')
         ? currentPane
         : rootScope;
 
@@ -463,15 +478,31 @@ export class RemoteController {
       return;
     }
 
-    // Special case 2: Pressing LEFT at the left edge of [data-tv-pane="content"] returns to the active item in [data-tv-pane="sidebar"]
+    // Special case 2: Pressing LEFT at the left edge of [data-tv-pane="content"] returns to [data-tv-pane="sidebar"] (or [data-tv-pane="rail"] if no sidebar)
     if (paneType === 'content' && direction === 'LEFT') {
-      const sidebarPane = rootScope.querySelector<HTMLElement>('[data-tv-pane="sidebar"]');
-      if (sidebarPane) {
-        const activeSidebarBtn =
-          sidebarPane.querySelector<HTMLElement>('[data-tv-active="true"]') ||
-          sidebarPane.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-        if (activeSidebarBtn && isFocusableCandidate(activeSidebarBtn)) {
-          this.focusWinner(activeSidebarBtn);
+      const targetPane =
+        rootScope.querySelector<HTMLElement>('[data-tv-pane="sidebar"]') ||
+        rootScope.querySelector<HTMLElement>('[data-tv-pane="rail"]');
+      if (targetPane) {
+        const activeBtn =
+          targetPane.querySelector<HTMLElement>('[data-tv-active="true"]') ||
+          targetPane.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+        if (activeBtn && isFocusableCandidate(activeBtn)) {
+          this.focusWinner(activeBtn);
+          return;
+        }
+      }
+    }
+
+    // Special case 3: Pressing LEFT from [data-tv-pane="sidebar"] (or any non-rail element at left edge) enters [data-tv-pane="rail"]
+    if (paneType !== 'rail' && direction === 'LEFT') {
+      const railPane = rootScope.querySelector<HTMLElement>('[data-tv-pane="rail"]');
+      if (railPane) {
+        const activeRailBtn =
+          railPane.querySelector<HTMLElement>('[data-tv-active="true"]') ||
+          railPane.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+        if (activeRailBtn && isFocusableCandidate(activeRailBtn)) {
+          this.focusWinner(activeRailBtn);
           return;
         }
       }

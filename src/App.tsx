@@ -17,7 +17,8 @@ import {
   mergeCatalogForSource,
   remapChannelIdsAcrossReload,
 } from './services/PlaylistCatalogService';
-import { TopNavBar } from './components/Navigation/TopNavBar';
+import { SpatialRail } from './components/Navigation/SpatialRail';
+import { AmbientLiveCanvas } from './components/Common/AmbientLiveCanvas';
 import { HomeScreen } from './components/Home/HomeScreen';
 import { SleepTimerOverlay } from './components/Player/SleepTimerOverlay';
 import { NumberOverlay } from './components/Player/NumberOverlay';
@@ -46,6 +47,8 @@ const loadQuickPageSwitcher = () =>
   import('./components/Navigation/QuickPageSwitcher').then((m) => ({ default: m.QuickPageSwitcher }));
 const loadPinEntryModal = () =>
   import('./components/Common/PinEntryModal').then((m) => ({ default: m.PinEntryModal }));
+const loadMultiViewPlayer = () =>
+  import('./components/Player/MultiViewPlayer').then((m) => ({ default: m.MultiViewPlayer }));
 
 const ChannelBrowser = React.lazy(loadChannelBrowser);
 const VideoPlayer = React.lazy(loadVideoPlayer);
@@ -56,6 +59,7 @@ const RemoteSimModal = React.lazy(loadRemoteSimModal);
 const SearchModal = React.lazy(loadSearchModal);
 const QuickPageSwitcher = React.lazy(loadQuickPageSwitcher);
 const PinEntryModal = React.lazy(loadPinEntryModal);
+const MultiViewPlayer = React.lazy(loadMultiViewPlayer);
 
 function getAccentRgb(hex: string, id: string): string {
   const match = ACCENT_OPTIONS.find(o => o.id === id);
@@ -393,6 +397,7 @@ export default function App() {
 
   const [activeLiveChannel, setActiveLiveChannel] = useState<Channel | null>(null);
   const [isFullscreenPlayer, setIsFullscreenPlayer] = useState(false);
+  const [isMultiViewOpen, setIsMultiViewOpen] = useState(false);
   const [isRemoteSimOpen, setIsRemoteSimOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isQuickSwitcherOpen, setIsQuickSwitcherOpen] = useState(false);
@@ -1647,24 +1652,52 @@ export default function App() {
             onCancelSleepTimer={handleCancelSleepTimer}
           />
         </Suspense>
+      ) : isMultiViewOpen && currentChannel ? (
+        <Suspense fallback={<LoadingScreen variant="view" message={t('loader.loadingView')} />}>
+          <MultiViewPlayer
+            channels={safePublicChannels}
+            initialPrimaryChannel={currentChannel}
+            settings={settings}
+            onPromoteChannel={(ch) => {
+              setIsMultiViewOpen(false);
+              handleSelectChannel(ch, true);
+            }}
+            onExit={() => setIsMultiViewOpen(false)}
+          />
+        </Suspense>
       ) : (
-        <>
-          {/* Top 10-Foot Navigation Bar (Hidden in Simple/Easy Layout, Classic Home, and Live TV) */}
-          {settings.homeLayout === 'classic' && activeTab !== 'home' && activeTab !== 'live' && activeTab !== 'favorites' && (
-            <TopNavBar
+        <div className="relative flex-1 flex overflow-hidden">
+          {settings.homeLayout === 'classic' && (
+            <AmbientLiveCanvas
+              channel={currentChannel}
+              settings={settings}
+              enabled={
+                settings.showLivePreview &&
+                (activeTab === 'home' || activeTab === 'epg')
+              }
+            />
+          )}
+
+          {/* Unified Left-Edge Spatial Rail (Classic Layout across all tabs) */}
+          {settings.homeLayout === 'classic' && (
+            <SpatialRail
               activeTab={activeTab}
-              onTabChange={(tab) => {
-                setActiveTab(tab);
-              }}
-              onOpenRemoteSim={() => setIsRemoteSimOpen(true)}
+              onTabChange={setActiveTab}
               onOpenSearch={() => setIsSearchOpen(true)}
-              onOpenQuickSwitcher={() => setIsQuickSwitcherOpen(true)}
+              onOpenQrModal={() => {
+                setSettingsInitialSection('lan');
+                setActiveTab('settings');
+              }}
+              onOpenMultiView={() => setIsMultiViewOpen(true)}
+              onResumeFullscreen={() => setIsFullscreenPlayer(true)}
+              currentChannel={currentChannel}
+              channelsCount={safePublicChannels.length}
               favoritesCount={favoriteChannels.length}
             />
           )}
 
           {/* Active Tab Views */}
-          <main className="flex-1 flex overflow-hidden">
+          <main className="relative z-10 flex-1 flex overflow-hidden">
             {activeTab === 'home' && (
               <HomeScreen
                 channels={safePublicChannels}
@@ -1696,6 +1729,8 @@ export default function App() {
                 onSetSleepTimer={handleSetSleepTimer}
                 onCancelSleepTimer={handleCancelSleepTimer}
                 onRefreshActivePlaylist={handleRefreshActivePlaylist}
+                onOpenMultiView={() => setIsMultiViewOpen(true)}
+                onResumeFullscreen={() => setIsFullscreenPlayer(true)}
               />
             )}
 
@@ -1880,7 +1915,7 @@ export default function App() {
               )}
             </Suspense>
           </main>
-        </>
+        </div>
       )}
 
       {/* Floating Sleep Timer HUD in non-fullscreen */}

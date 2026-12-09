@@ -1212,7 +1212,65 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                   </div>
                 </div>
               </div>
-            ) : viewMode === 'list' ? (
+            ) : (
+              <div className="flex-1 min-h-0 flex flex-col gap-3">
+                {/* Inline Cinema Stage: live preview of focused item without modal jump */}
+                {filteredItems[focusedIndex] && (() => {
+                  const stageItem = filteredItems[focusedIndex];
+                  const stageImdb = imdbDataMap[stageItem.id];
+                  const stageRating = stageImdb?.rating || stageItem.rating;
+                  const stagePlot = stageImdb?.plot || stageItem.plot;
+                  const stageLocked = isVodLocked(stageItem);
+                  const stagePct =
+                    stageItem.watchProgressSec && stageItem.duration
+                      ? Math.min(100, Math.round((stageItem.watchProgressSec / stageItem.duration) * 100))
+                      : 0;
+                  return (
+                    <div className="shrink-0 rounded-2xl bg-[#0b1220] border border-white/12 px-5 py-3.5 flex items-center justify-between gap-4">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 text-xs font-bold text-zinc-400">
+                          <span className="px-2 py-0.5 rounded bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] uppercase font-black">
+                            {stageItem.type === 'series' ? 'Series' : 'Cinema'}
+                          </span>
+                          {stageItem.year && <span>{stageItem.year}</span>}
+                          {(stageItem.group || stageItem.genre) && (
+                            <span className="truncate">· {stageItem.group || stageItem.genre}</span>
+                          )}
+                          {stageRating && stageRating > 0 && (
+                            <span className="text-amber-400 font-mono">★ {stageRating.toFixed(1)}</span>
+                          )}
+                        </div>
+                        <div className="text-lg font-black text-white truncate">{stageItem.title}</div>
+                        {stagePlot && !stageLocked && (
+                          <div className="text-xs text-zinc-400 line-clamp-1">{stagePlot}</div>
+                        )}
+                        {stagePct > 0 && (
+                          <div className="max-w-xs h-1 rounded-full bg-white/10 overflow-hidden mt-1">
+                            <div className="h-full bg-[var(--tv-accent)]" style={{ width: `${stagePct}%` }} />
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (stageLocked) {
+                            setPendingVodItem(stageItem);
+                            setIsPinModalOpen(true);
+                          } else {
+                            onPlayVod(stageItem);
+                          }
+                        }}
+                        className="shrink-0 px-4 py-2.5 rounded-xl bg-[var(--tv-accent)] text-black font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-black" />
+                        <span>{stagePct > 0 ? 'Resume' : 'Play Now'}</span>
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                <div className="flex-1 min-h-0 flex">
+                  {viewMode === 'list' ? (
               <VirtualList
                 items={filteredItems}
                 itemHeight={listItemHeight}
@@ -1401,6 +1459,9 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                   );
                 }}
               />
+                  )}
+                </div>
+              </div>
             )}
           </div>
         </main>

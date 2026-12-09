@@ -21,11 +21,4 @@ for (const file of REQUIRED_ASSETS) {
   fs.copyFileSync(srcFile, path.join(publicAssetsDir, file));
 }
 
-// Keep public/ static copies synced cleanly
-if (fs.existsSync('public')) {
-  fs.copyFileSync(path.join(srcDir, 'icon.png'), path.join('public', 'icon.png'));
-  fs.copyFileSync(path.join(srcDir, 'largeIcon.png'), path.join('public', 'largeIcon.png'));
-  fs.copyFileSync(path.join(srcDir, 'icon-512.png'), path.join('public', 'icon-512.png'));
-}
-
-console.log('Successfully synced webOS assets/icon.png (80x80), assets/largeIcon.png (130x130), and assets/icon-512.png (512x512)!');
+console.log('Successfully synced webOS assets/icon.png (80x80), assets/largeIcon.png (130x130), and assets/icon-512.png (512x512) to public/assets/!');

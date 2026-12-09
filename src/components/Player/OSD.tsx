@@ -223,6 +223,15 @@ export const OSD: React.FC<OSDProps> = React.memo(({
                       {cleanDescription}
                     </p>
                   )}
+                  {genuineNext && (
+                    <div className="mt-1.5 inline-flex items-center gap-2 px-2.5 py-0.5 rounded-md bg-white/10 border border-white/12 text-xs font-semibold text-zinc-200 max-w-full">
+                      <span className="text-[var(--tv-accent)] font-black uppercase shrink-0">Up Next</span>
+                      <span className="truncate">{genuineNext.title}</span>
+                      <span className="font-mono text-white/60 shrink-0">
+                        {formatTime(genuineNext.start, { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
