@@ -159,14 +159,109 @@ interface ChannelBrowserSessionState {
   sortBy: ChannelSortMode;
   searchQuery: string;
   isSearchOpen: boolean;
+  focusedChannelId?: string;
+  focusedIndex: number;
 }
 
-let savedChannelBrowserState: ChannelBrowserSessionState = {
-  selectedGroup: 'ALL',
-  sortBy: 'default',
-  searchQuery: '',
-  isSearchOpen: false,
-};
+let savedChannelBrowserState: ChannelBrowserSessionState | null = null;
+
+/**
+ * Pure helper to restore the last browsed category and channel cursor without resetting to the beginning.
+ * Preserves the user's last selected category even if the active/current channel belongs to a different group.
+ */
+export function resolveRestoredChannelBrowserState(params: {
+  channels: Channel[];
+  savedState: ChannelBrowserSessionState;
+  activePlayingChannel?: Channel | null;
+  currentChannel?: Channel | null;
+  favoriteIds: string[];
+  settings?: AppSettings;
+  unlockedGroups?: ReadonlySet<string>;
+}): {
+  selectedGroup: string;
+  sortBy: ChannelSortMode;
+  searchQuery: string;
+  isSearchOpen: boolean;
+  focusedIndex: number;
+} {
+  const {
+    channels,
+    savedState,
+    activePlayingChannel,
+    currentChannel,
+    favoriteIds,
+    settings,
+    unlockedGroups,
+  } = params;
+  const initialUnlocked = new Set<string>(unlockedGroups ?? []);
+  const initialFavSet = new Set<string>(favoriteIds);
+  const savedSort = savedState.sortBy || 'default';
+  const rawSavedGroup = savedState.selectedGroup || 'ALL';
+  const safeSavedGroup =
+    rawSavedGroup === 'SEARCH' ||
+    ParentalService.isCategoryLocked(rawSavedGroup, settings, initialUnlocked)
+      ? 'ALL'
+      : rawSavedGroup;
+
+  const candidateWithSavedFilter = filterAndSortChannelList({
+    channels,
+    selectedGroup: safeSavedGroup,
+    favSet: initialFavSet,
+    query: savedState.searchQuery || '',
+    sortBy: savedSort,
+    settings,
+    unlocked: initialUnlocked,
+  });
+
+  // Always stay in the saved category as long as it still has channels (never jump back to ALL #0)
+  if (candidateWithSavedFilter.length > 0) {
+    let restoredIdx = -1;
+    if (activePlayingChannel) {
+      restoredIdx = candidateWithSavedFilter.findIndex((c) => c.id === activePlayingChannel.id);
+    }
+    if (restoredIdx < 0 && savedState.focusedChannelId) {
+      restoredIdx = candidateWithSavedFilter.findIndex((c) => c.id === savedState.focusedChannelId);
+    }
+    if (restoredIdx < 0 && currentChannel && safeSavedGroup === 'ALL') {
+      restoredIdx = candidateWithSavedFilter.findIndex((c) => c.id === currentChannel.id);
+    }
+    if (restoredIdx < 0) {
+      restoredIdx = Math.max(
+        0,
+        Math.min(savedState.focusedIndex || 0, candidateWithSavedFilter.length - 1)
+      );
+    }
+    return {
+      selectedGroup: safeSavedGroup,
+      sortBy: savedSort,
+      searchQuery: savedState.searchQuery || '',
+      isSearchOpen: Boolean(savedState.isSearchOpen),
+      focusedIndex: restoredIdx,
+    };
+  }
+
+  const allFiltered = filterAndSortChannelList({
+    channels,
+    selectedGroup: 'ALL',
+    favSet: initialFavSet,
+    query: '',
+    sortBy: savedSort,
+    settings,
+    unlocked: initialUnlocked,
+  });
+  const anchorChannel = activePlayingChannel || currentChannel;
+  const idxInAll = anchorChannel
+    ? allFiltered.findIndex((c) => c.id === anchorChannel.id)
+    : -1;
+
+  return {
+    selectedGroup: 'ALL',
+    sortBy: savedSort,
+    searchQuery: '',
+    isSearchOpen: false,
+    focusedIndex: idxInAll >= 0 ? idxInAll : 0,
+  };
+}
 
 function releasePreviewDecoder(videoEl: HTMLVideoElement | null) {
   if (!videoEl) return;
@@ -364,6 +459,315 @@ function filterAndSortChannelList(params: {
   return list;
 }
 
+interface CategoryListSectionProps {
+  categoryList: string[];
+  categoryCounts: Map<string, number>;
+  selectedGroup: string;
+  focusedGroupIndex: number; // -1 when categories pane is not active
+  movingGroupName: string | null;
+  isCategoryLocked: (groupName?: string) => boolean;
+  onCategoryClick: (cat: string, idx: number) => void;
+  onCategoryDragStart: (cat: string, e: React.DragEvent<HTMLButtonElement>) => void;
+  onCategoryDragOver: (canDrag: boolean, e: React.DragEvent<HTMLButtonElement>) => void;
+  onCategoryDrop: (cat: string, canDrag: boolean, e: React.DragEvent<HTMLButtonElement>) => void;
+  onCategoryDragEnd: () => void;
+  categoryItemRefs: React.MutableRefObject<(HTMLButtonElement | null)[]>;
+  allLabel: string;
+  favoritesLabel: string;
+  searchLabel: string;
+  formatNumber: (n: number) => string;
+}
+
+const CategoryListSection: React.FC<CategoryListSectionProps> = React.memo(({
+  categoryList,
+  categoryCounts,
+  selectedGroup,
+  focusedGroupIndex,
+  movingGroupName,
+  isCategoryLocked,
+  onCategoryClick,
+  onCategoryDragStart,
+  onCategoryDragOver,
+  onCategoryDrop,
+  onCategoryDragEnd,
+  categoryItemRefs,
+  allLabel,
+  favoritesLabel,
+  searchLabel,
+  formatNumber,
+}) => {
+  return (
+    <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+      {categoryList.map((cat, idx) => {
+        const isSelected = selectedGroup === cat;
+        const isFocused = focusedGroupIndex === idx;
+        const isMovingRow = movingGroupName === cat;
+        const locked = isCategoryLocked(cat);
+        const count = categoryCounts.get(cat) ?? 0;
+        const canDragCat = idx >= 3;
+
+        return (
+          <button
+            key={cat}
+            type="button"
+            draggable={canDragCat}
+            onDragStart={(e) => {
+              if (canDragCat) onCategoryDragStart(cat, e);
+            }}
+            onDragOver={(e) => onCategoryDragOver(canDragCat, e)}
+            onDrop={(e) => onCategoryDrop(cat, canDragCat, e)}
+            onDragEnd={onCategoryDragEnd}
+            ref={(el) => {
+              categoryItemRefs.current[idx] = el;
+            }}
+            onClick={() => onCategoryClick(cat, idx)}
+            style={{
+              background: isMovingRow
+                ? 'linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)'
+                : isFocused
+                ? isSelected
+                  ? 'linear-gradient(90deg, #7c3aed 0%, #ec4899 100%)'
+                  : 'var(--tv-accent)'
+                : isSelected
+                ? 'linear-gradient(90deg, #6d28d9 0%, #db2777 100%)'
+                : undefined,
+            }}
+            className={`w-full min-h-[3.35rem] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between cursor-pointer border relative ${
+              isMovingRow
+                ? 'border-sky-200 text-black font-black z-20 ring-2 ring-sky-300'
+                : isFocused
+                ? isSelected
+                  ? 'border-white text-white font-black z-10 ring-2 ring-white'
+                  : 'border-white text-black font-black z-10 ring-2 ring-white'
+                : isSelected
+                ? 'border-transparent text-white font-black'
+                : 'bg-[#171b26] border-white/10 text-zinc-200 hover:border-white/30 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center space-x-2.5 truncate min-w-0 pr-1.5 flex-1">
+              {getCategoryIcon(
+                cat,
+                isMovingRow
+                  ? false
+                  : isSelected && !isFocused
+                  ? true
+                  : isFocused && !isSelected
+                  ? false
+                  : isSelected
+              )}
+              {locked && (
+                <Lock
+                  className={`w-4 h-4 shrink-0 ${
+                    isMovingRow || (isFocused && !isSelected) ? 'text-black' : 'text-amber-400'
+                  }`}
+                />
+              )}
+              <span className="truncate min-w-0 text-sm sm:text-base font-bold">
+                {cat === 'ALL'
+                  ? allLabel
+                  : cat === 'FAVORITES'
+                  ? favoritesLabel
+                  : cat === 'SEARCH'
+                  ? searchLabel
+                  : cat}
+              </span>
+            </div>
+            <div className="flex items-center space-x-1.5 shrink-0">
+              {isMovingRow && (
+                <span className="text-xs px-2 py-0.5 rounded bg-black/80 text-sky-300 font-black">
+                  ↕ Moving
+                </span>
+              )}
+              {locked && (
+                <span
+                  className={`text-xs px-1.5 py-0.5 rounded font-black ${
+                    isMovingRow || (isFocused && !isSelected)
+                      ? 'bg-black/20 text-black'
+                      : 'bg-amber-500/25 text-amber-300'
+                  }`}
+                >
+                  PIN
+                </span>
+              )}
+              {cat !== 'SEARCH' && (
+                <span
+                  className={`text-xs sm:text-sm px-2 py-0.5 rounded font-mono font-bold ${
+                    isMovingRow || (isFocused && !isSelected)
+                      ? 'bg-black/20 text-black'
+                      : isSelected
+                      ? 'bg-black/30 text-white'
+                      : 'bg-black/40 text-zinc-300'
+                  }`}
+                >
+                  {formatNumber(count)}
+                </span>
+              )}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+});
+
+interface ChannelListRowProps {
+  channel: Channel;
+  idx: number;
+  itemHeight: number;
+  isFav: boolean;
+  isPlayingNow: boolean;
+  isLocked: boolean;
+  isFocused: boolean;
+  isParked: boolean;
+  isMovingChannel: boolean;
+  canDragChannel: boolean;
+  pinLabel: string;
+  uhdLabel: string;
+  recLabel: string;
+  onRowClick: (ch: Channel, idx: number) => void;
+  onToggleFavorite: (channelId: string) => void;
+  onDragStart: (channelId: string, e: React.DragEvent<HTMLDivElement>) => void;
+  onDragOver: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDrop: (channelId: string, e: React.DragEvent<HTMLDivElement>) => void;
+  onDragEnd: () => void;
+}
+
+const ChannelListRow: React.FC<ChannelListRowProps> = React.memo(({
+  channel: ch,
+  idx,
+  itemHeight,
+  isFav,
+  isPlayingNow,
+  isLocked,
+  isFocused,
+  isParked,
+  isMovingChannel,
+  canDragChannel,
+  pinLabel,
+  uhdLabel,
+  recLabel,
+  onRowClick,
+  onToggleFavorite,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+}) => {
+  return (
+    <div style={{ height: `${itemHeight}px` }} className="px-2 py-1 box-border w-full">
+      <div
+        draggable={canDragChannel}
+        onDragStart={canDragChannel ? (e) => onDragStart(ch.id, e) : undefined}
+        onDragOver={canDragChannel ? onDragOver : undefined}
+        onDrop={canDragChannel ? (e) => onDrop(ch.id, e) : undefined}
+        onDragEnd={canDragChannel ? onDragEnd : undefined}
+        onClick={() => onRowClick(ch, idx)}
+        style={{
+          background: isMovingChannel
+            ? 'linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)'
+            : isFocused
+            ? 'linear-gradient(90deg, #f59e0b 0%, #fb923c 100%)'
+            : undefined,
+        }}
+        className={`w-full h-full rounded-xl px-3.5 flex items-center justify-between cursor-pointer border select-none transition-none min-w-0 ${
+          isMovingChannel
+            ? 'border-sky-200 text-black font-black ring-2 ring-sky-300'
+            : isFocused
+            ? 'border-white text-black font-black ring-2 ring-white'
+            : isParked
+            ? 'bg-amber-500/15 border-2 border-amber-400/75 text-white'
+            : isPlayingNow
+            ? 'bg-amber-500/10 border-amber-500/40 text-white'
+            : 'bg-[#151924] border-white/10 text-zinc-200 hover:border-white/25 hover:bg-[#1c2232]'
+        }`}
+      >
+        {/* Left: Number + Logo + Name */}
+        <div className="flex items-center space-x-2.5 min-w-0 flex-1 pr-2">
+          <span
+            className={`w-10 font-mono text-sm sm:text-base font-black text-right shrink-0 ${
+              isMovingChannel || isFocused ? 'text-black' : 'text-amber-400'
+            }`}
+          >
+            {ch.num || idx + 1}
+          </span>
+          <ChannelLogo channelName={ch.name} logoUrl={ch.logo} size="md" />
+          <span
+            className={`truncate min-w-0 text-sm sm:text-base font-bold flex-1 ${
+              isMovingChannel || isFocused ? 'text-black font-black' : 'text-white'
+            }`}
+          >
+            {ch.name}
+          </span>
+        </div>
+
+        {/* Right: Badges & Favorite Toggle */}
+        <div className="flex items-center space-x-1.5 shrink-0">
+          {isMovingChannel && (
+            <span className="text-xs px-2 py-0.5 rounded bg-black/85 text-sky-300 font-black">
+              ↕ Moving
+            </span>
+          )}
+          {isLocked && (
+            <span
+              className={`flex items-center space-x-1 text-xs px-1.5 py-0.5 rounded font-black ${
+                isMovingChannel || isFocused
+                  ? 'bg-black/20 text-black'
+                  : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              <Lock className="w-3 h-3" />
+              <span>{pinLabel}</span>
+            </span>
+          )}
+          {ch.resolution === '4K' && (
+            <span
+              className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
+                isMovingChannel || isFocused
+                  ? 'bg-black text-amber-300'
+                  : 'bg-purple-600/30 text-purple-300 border border-purple-500/40'
+              }`}
+            >
+              {uhdLabel}
+            </span>
+          )}
+          {ch.catchupDays && ch.catchupDays > 0 ? (
+            <span
+              className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
+                isMovingChannel || isFocused
+                  ? 'bg-black text-rose-300'
+                  : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+              }`}
+            >
+              {recLabel}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(ch.id);
+            }}
+            className="p-1.5 rounded-lg hover:bg-white/10"
+            title="Toggle Favorite (Yellow)"
+          >
+            <Heart
+              className={`w-4 h-4 ${
+                isFav
+                  ? isMovingChannel || isFocused
+                    ? 'fill-black text-black'
+                    : 'fill-rose-500 text-rose-500'
+                  : isMovingChannel || isFocused
+                  ? 'text-black/60 hover:text-black'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   channels,
   playlists,
@@ -396,62 +800,38 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   const [moveTarget, setMoveTarget] = useState<MoveTarget>(null);
   const dragSourceRef = useRef<MoveTarget>(null);
 
-  // Compute restored session state & exact index of active/current channel synchronously on mount
+  // Compute restored session state & exact index of last browsed category/channel synchronously on mount
   const initialHydrated = useMemo(() => {
-    const initialUnlocked = new Set<string>(unlockedGroups ?? []);
-    const initialFavSet = new Set<string>(favoriteIds);
-    const savedSort = savedChannelBrowserState.sortBy;
-    const rawSavedGroup = savedChannelBrowserState.selectedGroup;
-    const safeSavedGroup = ParentalService.isCategoryLocked(rawSavedGroup, settings, initialUnlocked)
-      ? 'ALL'
-      : rawSavedGroup;
-    const anchorChannel = activePlayingChannel || currentChannel;
-
-    const candidateWithSavedFilter = filterAndSortChannelList({
+    const persisted = savedChannelBrowserState || StorageService.getLastLiveCategoryState();
+    const baseState: ChannelBrowserSessionState = persisted
+      ? {
+          selectedGroup: persisted.selectedGroup || 'ALL',
+          sortBy: persisted.sortBy || 'default',
+          searchQuery:
+            'searchQuery' in persisted && typeof persisted.searchQuery === 'string'
+              ? persisted.searchQuery
+              : '',
+          isSearchOpen: 'isSearchOpen' in persisted ? Boolean(persisted.isSearchOpen) : false,
+          focusedChannelId: persisted.focusedChannelId,
+          focusedIndex: persisted.focusedIndex || 0,
+        }
+      : {
+          selectedGroup: 'ALL',
+          sortBy: 'default',
+          searchQuery: '',
+          isSearchOpen: false,
+          focusedIndex: 0,
+        };
+    return resolveRestoredChannelBrowserState({
       channels,
-      selectedGroup: safeSavedGroup,
-      favSet: initialFavSet,
-      query: savedChannelBrowserState.searchQuery,
-      sortBy: savedSort,
+      savedState: baseState,
+      activePlayingChannel,
+      currentChannel,
+      favoriteIds,
       settings,
-      unlocked: initialUnlocked,
+      unlockedGroups,
     });
-
-    const idxInSaved = anchorChannel
-      ? candidateWithSavedFilter.findIndex((c) => c.id === anchorChannel.id)
-      : -1;
-
-    if (idxInSaved >= 0) {
-      return {
-        selectedGroup: safeSavedGroup,
-        sortBy: savedSort,
-        searchQuery: savedChannelBrowserState.searchQuery,
-        isSearchOpen: savedChannelBrowserState.isSearchOpen,
-        focusedIndex: idxInSaved,
-      };
-    }
-
-    const allFiltered = filterAndSortChannelList({
-      channels,
-      selectedGroup: 'ALL',
-      favSet: initialFavSet,
-      query: '',
-      sortBy: savedSort,
-      settings,
-      unlocked: initialUnlocked,
-    });
-    const idxInAll = anchorChannel
-      ? allFiltered.findIndex((c) => c.id === anchorChannel.id)
-      : -1;
-
-    return {
-      selectedGroup: 'ALL',
-      sortBy: savedSort,
-      searchQuery: '',
-      isSearchOpen: false,
-      focusedIndex: idxInAll >= 0 ? idxInAll : 0,
-    };
-    // Intentionally evaluated once on mount to restore cursor to the clicked/active channel
+    // Intentionally evaluated once on mount to restore cursor to the last category and channel
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -537,15 +917,26 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     });
   }, [unlockedGroups]);
 
-  // Persist browsing session (never persist unlockedCategories so 18+ auto-relocks on leaving Live TV)
+  // Ref holding latest session state for debounced persistence & unmount flush
+  const persistStateRef = useRef<ChannelBrowserSessionState>({
+    selectedGroup: initialHydrated.selectedGroup,
+    sortBy: initialHydrated.sortBy,
+    searchQuery: initialHydrated.searchQuery,
+    isSearchOpen: initialHydrated.isSearchOpen,
+    focusedIndex: initialHydrated.focusedIndex,
+  });
+
   useEffect(() => {
-    savedChannelBrowserState = {
-      selectedGroup,
-      sortBy,
-      searchQuery,
-      isSearchOpen,
+    return () => {
+      const s = persistStateRef.current;
+      StorageService.saveLastLiveCategoryState({
+        selectedGroup: s.selectedGroup,
+        focusedChannelId: s.focusedChannelId,
+        focusedIndex: s.focusedIndex,
+        sortBy: s.sortBy,
+      });
     };
-  }, [selectedGroup, sortBy, searchQuery, isSearchOpen]);
+  }, []);
 
   // Check if a category or channel is protected by Parental Controls
   const isCategoryLocked = useCallback(
@@ -745,6 +1136,31 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
   );
 
   const focusedChannel = filteredChannels[focusedIndex] || orderedChannels[0] || currentChannel;
+
+  // Persist browsing session in memory (instant) and localStorage (debounced so rapid D-pad arrows never block main thread)
+  useEffect(() => {
+    const curCh = filteredChannels[focusedIndex];
+    const nextState: ChannelBrowserSessionState = {
+      selectedGroup,
+      sortBy,
+      searchQuery,
+      isSearchOpen,
+      focusedChannelId: curCh?.id,
+      focusedIndex,
+    };
+    savedChannelBrowserState = nextState;
+    persistStateRef.current = nextState;
+
+    const saveTimer = setTimeout(() => {
+      StorageService.saveLastLiveCategoryState({
+        selectedGroup: nextState.selectedGroup,
+        focusedChannelId: nextState.focusedChannelId,
+        focusedIndex: nextState.focusedIndex,
+        sortBy: nextState.sortBy,
+      });
+    }, 300);
+    return () => clearTimeout(saveTimer);
+  }, [selectedGroup, sortBy, searchQuery, isSearchOpen, focusedIndex, filteredChannels]);
   const previewChannel = activePlayingChannel || null;
   const isPreviewChannelLocked = previewChannel ? isChannelLocked(previewChannel) : false;
   const isPreviewRadio = Boolean(previewChannel && isRadioStreamChannel(previewChannel));
@@ -797,9 +1213,9 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
       },
       {
         playerEngine: latestSettings?.playerEngine || 'native',
-        bufferSizeSec: 20,
-        aggressiveBufferManagement: false,
-        maxRecoveryAttempts: 2,
+        bufferSizeSec: 8,
+        aggressiveBufferManagement: true,
+        maxRecoveryAttempts: 1,
         proxyTransport: latestSettings?.proxyTransport,
       }
     );
@@ -863,15 +1279,26 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     return map;
   }, [programs]);
 
+  // Debounce heavy EPG schedule computation during rapid held-arrow scrolling (0ms on initial mount, 120ms while zapping)
+  const [epgChannelId, setEpgChannelId] = useState<string | undefined>(() => focusedChannel?.id);
+  useEffect(() => {
+    const nextId = focusedChannel?.id;
+    if (nextId === epgChannelId) return;
+    const timer = setTimeout(() => {
+      setEpgChannelId(nextId);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [focusedChannel?.id, epgChannelId]);
+
   // Genuine Today EPG Program Schedule for focusedChannel (zero synthetic fallback slots)
   const daySchedule = useMemo(() => {
-    if (!focusedChannel) return [];
+    if (!epgChannelId) return [];
     return buildTodaySchedule(
-      programsByChannelId.get(focusedChannel.id),
+      programsByChannelId.get(epgChannelId),
       Date.now(),
       formatTime
     );
-  }, [focusedChannel, programsByChannelId, formatTime]);
+  }, [epgChannelId, programsByChannelId, formatTime]);
 
   // Channel Technical Stream Specifications
   const focusedTech = useMemo(() => {
@@ -1548,6 +1975,111 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [filteredChannels.length, handleNumberInput, moveTarget]);
 
+  // Stable callbacks for memoized CategoryListSection & ChannelListRow (prevents full re-render on every D-pad tap)
+  const handleCategoryClickStable = useCallback(
+    (cat: string, idx: number) => {
+      globalRemote.clearVisualFocus();
+      if (moveTarget) {
+        toggleOrCommitMove();
+        return;
+      }
+      if (cat === 'SEARCH') {
+        setGroupIndex(idx);
+        setActivePane('categories');
+        setIsSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 50);
+        return;
+      }
+      if (isCategoryLocked(cat)) {
+        setGroupIndex(idx);
+        setActivePane('categories');
+        setPendingLockTarget(cat);
+        setIsPinModalOpen(true);
+        return;
+      }
+      setSelectedGroup(cat);
+      setGroupIndex(idx);
+      setFocusedIndex(0);
+      setActivePane('channels');
+    },
+    [moveTarget, toggleOrCommitMove, isCategoryLocked]
+  );
+
+  const handleCategoryDragStartStable = useCallback(
+    (cat: string, e: React.DragEvent<HTMLButtonElement>) => {
+      dragSourceRef.current = { kind: 'category', groupName: cat };
+      e.dataTransfer.effectAllowed = 'move';
+    },
+    []
+  );
+
+  const handleCategoryDragOverStable = useCallback(
+    (canDrag: boolean, e: React.DragEvent<HTMLButtonElement>) => {
+      if (canDrag && dragSourceRef.current?.kind === 'category') {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+      }
+    },
+    []
+  );
+
+  const handleCategoryDropStable = useCallback(
+    (cat: string, canDrag: boolean, e: React.DragEvent<HTMLButtonElement>) => {
+      if (!canDrag) return;
+      e.preventDefault();
+      handleCategoryDrop(cat);
+    },
+    [handleCategoryDrop]
+  );
+
+  const handleDragEndStable = useCallback(() => {
+    dragSourceRef.current = null;
+  }, []);
+
+  const handleChannelRowClickStable = useCallback(
+    (ch: Channel, idx: number) => {
+      globalRemote.clearVisualFocus();
+      if (moveTarget) {
+        toggleOrCommitMove();
+        return;
+      }
+      setFocusedIndex(idx);
+      setActivePane('channels');
+      tuneChannel(ch);
+    },
+    [moveTarget, toggleOrCommitMove, tuneChannel]
+  );
+
+  const handleChannelDragStartStable = useCallback(
+    (channelId: string, e: React.DragEvent<HTMLDivElement>) => {
+      dragSourceRef.current = { kind: 'channel', channelId };
+      e.dataTransfer.effectAllowed = 'move';
+    },
+    []
+  );
+
+  const handleChannelDragOverStable = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (dragSourceRef.current?.kind === 'channel') {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    }
+  }, []);
+
+  const handleChannelDropStable = useCallback(
+    (channelId: string, e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      handleChannelDrop(channelId);
+    },
+    [handleChannelDrop]
+  );
+
+  const allChannelsLabel = t('live.allChannels');
+  const favoritesLabel = t('live.favorites');
+  const searchLabel = t('common.search');
+  const pinRequiredLabel = t('common.pinRequired');
+  const uhd4kLabel = t('common.uhd4k');
+  const recLabel = t('common.rec');
+
   // Rem-synced proportional row height matching enlarged TV living-room scale (~105px at 1080p, 74px at 720p, ~210px at 4K)
   const itemHeight = Math.max(74, Math.min(240, Math.round(rootFs * 4.15)));
   const isPreviewLocked = previewChannel ? isCategoryLocked(previewChannel.group) : false;
@@ -1634,159 +2166,25 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
           </div>
         )}
 
-        {/* Vertical Category Cards Scrollable List */}
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-          {categoryList.map((cat, idx) => {
-            const isSelected = selectedGroup === cat;
-            const isFocused = activePane === 'categories' && groupIndex === idx;
-            const isMovingRow = moveTarget?.kind === 'category' && moveTarget.groupName === cat;
-            const locked = isCategoryLocked(cat);
-            const count = categoryCounts.get(cat) ?? 0;
-            const canDragCat = idx >= 3;
-
-            return (
-              <button
-                key={cat}
-                type="button"
-                draggable={canDragCat}
-                onDragStart={(e) => {
-                  if (!canDragCat) return;
-                  dragSourceRef.current = { kind: 'category', groupName: cat };
-                  e.dataTransfer.effectAllowed = 'move';
-                }}
-                onDragOver={(e) => {
-                  if (canDragCat && dragSourceRef.current?.kind === 'category') {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                  }
-                }}
-                onDrop={(e) => {
-                  if (!canDragCat) return;
-                  e.preventDefault();
-                  handleCategoryDrop(cat);
-                }}
-                onDragEnd={() => {
-                  dragSourceRef.current = null;
-                }}
-                ref={(el) => {
-                  categoryItemRefs.current[idx] = el;
-                }}
-                onClick={() => {
-                  globalRemote.clearVisualFocus();
-                  if (moveTarget) {
-                    toggleOrCommitMove();
-                    return;
-                  }
-                  if (cat === 'SEARCH') {
-                    setGroupIndex(idx);
-                    setActivePane('categories');
-                    setIsSearchOpen(true);
-                    setTimeout(() => searchInputRef.current?.focus(), 50);
-                    return;
-                  }
-                  if (locked) {
-                    setGroupIndex(idx);
-                    setActivePane('categories');
-                    setPendingLockTarget(cat);
-                    setIsPinModalOpen(true);
-                    return;
-                  }
-                  setSelectedGroup(cat);
-                  setGroupIndex(idx);
-                  setFocusedIndex(0);
-                  setActivePane('channels');
-                }}
-                style={{
-                  background: isMovingRow
-                    ? 'linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)'
-                    : isFocused
-                    ? isSelected
-                      ? 'linear-gradient(90deg, #7c3aed 0%, #ec4899 100%)'
-                      : 'var(--tv-accent)'
-                    : isSelected
-                    ? 'linear-gradient(90deg, #6d28d9 0%, #db2777 100%)'
-                    : undefined,
-                  boxShadow: isMovingRow
-                    ? '0 0 0 3px #38bdf8, 0 0 16px rgba(56, 189, 248, 0.55)'
-                    : isFocused
-                    ? '0 0 0 3px #ffffff, 0 0 14px var(--tv-accent-glow)'
-                    : undefined,
-                }}
-                className={`w-full min-h-[3.35rem] px-3.5 py-2.5 rounded-xl text-left flex items-center justify-between transition-colors duration-75 cursor-pointer border relative ${
-                  isMovingRow
-                    ? 'border-sky-200 text-black font-black z-20 ring-2 ring-sky-300'
-                    : isFocused
-                    ? isSelected
-                      ? 'border-white text-white font-black z-10'
-                      : 'border-white text-black font-black z-10'
-                    : isSelected
-                    ? 'border-transparent text-white font-black shadow-md'
-                    : 'bg-[#171b26] border-white/10 text-zinc-200 hover:border-white/30 hover:text-white'
-                }`}
-              >
-                <div className="flex items-center space-x-2.5 truncate min-w-0 pr-1.5 flex-1">
-                  {getCategoryIcon(
-                    cat,
-                    isMovingRow
-                      ? false
-                      : isSelected && !isFocused
-                      ? true
-                      : isFocused && !isSelected
-                      ? false
-                      : isSelected
-                  )}
-                  {locked && (
-                    <Lock
-                      className={`w-4 h-4 shrink-0 ${
-                        isMovingRow || (isFocused && !isSelected) ? 'text-black' : 'text-amber-400'
-                      }`}
-                    />
-                  )}
-                  <span className="truncate min-w-0 text-sm sm:text-base font-bold">
-                    {cat === 'ALL'
-                      ? t('live.allChannels')
-                      : cat === 'FAVORITES'
-                      ? t('live.favorites')
-                      : cat === 'SEARCH'
-                      ? t('common.search')
-                      : cat}
-                  </span>
-                </div>
-                <div className="flex items-center space-x-1.5 shrink-0">
-                  {isMovingRow && (
-                    <span className="text-xs px-2 py-0.5 rounded bg-black/80 text-sky-300 font-black">
-                      ↕ Moving
-                    </span>
-                  )}
-                  {locked && (
-                    <span
-                      className={`text-xs px-1.5 py-0.5 rounded font-black ${
-                        isMovingRow || (isFocused && !isSelected)
-                          ? 'bg-black/20 text-black'
-                          : 'bg-amber-500/25 text-amber-300'
-                      }`}
-                    >
-                      PIN
-                    </span>
-                  )}
-                  {cat !== 'SEARCH' && (
-                    <span
-                      className={`text-xs sm:text-sm px-2 py-0.5 rounded font-mono font-bold ${
-                        isMovingRow || (isFocused && !isSelected)
-                          ? 'bg-black/20 text-black'
-                          : isSelected
-                          ? 'bg-black/30 text-white'
-                          : 'bg-black/40 text-zinc-300'
-                      }`}
-                    >
-                      {formatNumber(count)}
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+        {/* Memoized Vertical Category Cards Scrollable List (0 re-renders while scrolling channels) */}
+        <CategoryListSection
+          categoryList={categoryList}
+          categoryCounts={categoryCounts}
+          selectedGroup={selectedGroup}
+          focusedGroupIndex={activePane === 'categories' ? groupIndex : -1}
+          movingGroupName={moveTarget?.kind === 'category' ? moveTarget.groupName : null}
+          isCategoryLocked={isCategoryLocked}
+          onCategoryClick={handleCategoryClickStable}
+          onCategoryDragStart={handleCategoryDragStartStable}
+          onCategoryDragOver={handleCategoryDragOverStable}
+          onCategoryDrop={handleCategoryDropStable}
+          onCategoryDragEnd={handleDragEndStable}
+          categoryItemRefs={categoryItemRefs}
+          allLabel={allChannelsLabel}
+          favoritesLabel={favoritesLabel}
+          searchLabel={searchLabel}
+          formatNumber={formatNumber}
+        />
 
         {/* Back to Home Quick Button */}
         {onBackToHome && (
@@ -1863,162 +2261,30 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
               maxDomNodes={15}
               focusedIndex={focusedIndex}
               getItemKey={(ch) => ch.id}
-              renderItem={(ch, idx, isIndexMatch) => {
-                const isFav = favSet.has(ch.id);
-                const isPlayingNow = previewChannel ? ch.id === previewChannel.id : false;
-                const isLocked = isCategoryLocked(ch.group);
-                const isFocused = isIndexMatch && activePane === 'channels';
-                const isParked = isIndexMatch && activePane !== 'channels';
-                const isMovingChannel =
-                  moveTarget?.kind === 'channel' && moveTarget.channelId === ch.id;
-
-                return (
-                  <div
-                    key={ch.id}
-                    style={{ height: `${itemHeight}px` }}
-                    className="px-2 py-1 box-border w-full"
-                  >
-                    <div
-                      draggable={canDragChannel}
-                      onDragStart={(e) => {
-                        if (!canDragChannel) return;
-                        dragSourceRef.current = { kind: 'channel', channelId: ch.id };
-                        e.dataTransfer.effectAllowed = 'move';
-                      }}
-                      onDragOver={(e) => {
-                        if (canDragChannel && dragSourceRef.current?.kind === 'channel') {
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = 'move';
-                        }
-                      }}
-                      onDrop={(e) => {
-                        if (!canDragChannel) return;
-                        e.preventDefault();
-                        handleChannelDrop(ch.id);
-                      }}
-                      onDragEnd={() => {
-                        dragSourceRef.current = null;
-                      }}
-                      onClick={() => {
-                        globalRemote.clearVisualFocus();
-                        if (moveTarget) {
-                          toggleOrCommitMove();
-                          return;
-                        }
-                        setFocusedIndex(idx);
-                        setActivePane('channels');
-                        tuneChannel(ch);
-                      }}
-                      style={{
-                        background: isMovingChannel
-                          ? 'linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)'
-                          : isFocused
-                          ? 'linear-gradient(90deg, #f59e0b 0%, #fb923c 100%)'
-                          : undefined,
-                        boxShadow: isMovingChannel
-                          ? '0 0 0 2px #38bdf8, 0 4px 16px rgba(56, 189, 248, 0.45)'
-                          : isFocused
-                          ? '0 0 0 2px #ffffff, 0 4px 14px rgba(245, 158, 11, 0.35)'
-                          : undefined,
-                      }}
-                      className={`w-full h-full rounded-xl px-3.5 flex items-center justify-between cursor-pointer border select-none transition-none min-w-0 ${
-                        isMovingChannel
-                          ? 'border-sky-200 text-black font-black ring-2 ring-sky-300'
-                          : isFocused
-                          ? 'border-white text-black font-black shadow-lg'
-                          : isParked
-                          ? 'bg-amber-500/15 border-2 border-amber-400/75 text-white'
-                          : isPlayingNow
-                          ? 'bg-amber-500/10 border-amber-500/40 text-white'
-                          : 'bg-[#151924] border-white/10 text-zinc-200 hover:border-white/25 hover:bg-[#1c2232]'
-                      }`}
-                    >
-                      {/* Left: Number + Logo + Name */}
-                      <div className="flex items-center space-x-2.5 min-w-0 flex-1 pr-2">
-                        <span
-                          className={`w-10 font-mono text-sm sm:text-base font-black text-right shrink-0 ${
-                            isMovingChannel || isFocused ? 'text-black' : 'text-amber-400'
-                          }`}
-                        >
-                          {ch.num || idx + 1}
-                        </span>
-                        <ChannelLogo channelName={ch.name} logoUrl={ch.logo} size="md" />
-                        <span
-                          className={`truncate min-w-0 text-sm sm:text-base font-bold flex-1 ${
-                            isMovingChannel || isFocused ? 'text-black font-black' : 'text-white'
-                          }`}
-                        >
-                          {ch.name}
-                        </span>
-                      </div>
-
-                      {/* Right: Badges & Favorite Toggle */}
-                      <div className="flex items-center space-x-1.5 shrink-0">
-                        {isMovingChannel && (
-                          <span className="text-xs px-2 py-0.5 rounded bg-black/85 text-sky-300 font-black">
-                            ↕ Moving
-                          </span>
-                        )}
-                        {isLocked && (
-                          <span
-                            className={`flex items-center space-x-1 text-xs px-1.5 py-0.5 rounded font-black ${
-                              isMovingChannel || isFocused
-                                ? 'bg-black/20 text-black'
-                                : 'bg-amber-500/20 text-amber-300'
-                            }`}
-                          >
-                            <Lock className="w-3 h-3" />
-                            <span>{t('common.pinRequired')}</span>
-                          </span>
-                        )}
-                        {ch.resolution === '4K' && (
-                          <span
-                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
-                              isMovingChannel || isFocused
-                                ? 'bg-black text-amber-300'
-                                : 'bg-purple-600/30 text-purple-300 border border-purple-500/40'
-                            }`}
-                          >
-                            {t('common.uhd4k')}
-                          </span>
-                        )}
-                        {ch.catchupDays && ch.catchupDays > 0 ? (
-                          <span
-                            className={`text-xs px-1.5 py-0.5 rounded font-black font-mono ${
-                              isMovingChannel || isFocused
-                                ? 'bg-black text-rose-300'
-                                : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                            }`}
-                          >
-                            {t('common.rec')}
-                          </span>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleFavorite(ch.id);
-                          }}
-                          className="p-1.5 rounded-lg hover:bg-white/10"
-                          title="Toggle Favorite (Yellow)"
-                        >
-                          <Heart
-                            className={`w-4 h-4 ${
-                              isFav
-                                ? isMovingChannel || isFocused
-                                  ? 'fill-black text-black'
-                                  : 'fill-rose-500 text-rose-500'
-                                : isMovingChannel || isFocused
-                                ? 'text-black/60 hover:text-black'
-                                : 'text-zinc-500 hover:text-zinc-300'
-                            }`}
-                          />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              }}
+              renderItem={(ch, idx, isIndexMatch) => (
+                <ChannelListRow
+                  key={ch.id}
+                  channel={ch}
+                  idx={idx}
+                  itemHeight={itemHeight}
+                  isFav={favSet.has(ch.id)}
+                  isPlayingNow={previewChannel ? ch.id === previewChannel.id : false}
+                  isLocked={isCategoryLocked(ch.group)}
+                  isFocused={isIndexMatch && activePane === 'channels'}
+                  isParked={isIndexMatch && activePane !== 'channels'}
+                  isMovingChannel={moveTarget?.kind === 'channel' && moveTarget.channelId === ch.id}
+                  canDragChannel={canDragChannel}
+                  pinLabel={pinRequiredLabel}
+                  uhdLabel={uhd4kLabel}
+                  recLabel={recLabel}
+                  onRowClick={handleChannelRowClickStable}
+                  onToggleFavorite={onToggleFavorite}
+                  onDragStart={handleChannelDragStartStable}
+                  onDragOver={handleChannelDragOverStable}
+                  onDrop={handleChannelDropStable}
+                  onDragEnd={handleDragEndStable}
+                />
+              )}
             />
           )}
         </div>

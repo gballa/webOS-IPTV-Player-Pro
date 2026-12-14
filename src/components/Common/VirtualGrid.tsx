@@ -19,7 +19,7 @@ export function VirtualGrid<T>({
   viewportHeight: propViewportHeight,
   renderItem,
   focusedIndex = -1,
-  overscanRows = 1,
+  overscanRows = 0,
   className = '',
   getItemKey,
 }: VirtualGridProps<T>) {
@@ -186,7 +186,7 @@ export function VirtualGrid<T>({
     <div
       ref={containerRef}
       className={`overflow-y-auto relative w-full h-full ${className}`}
-      style={{ contain: 'strict', willChange: 'scroll-position' }}
+      style={{ contain: 'strict' }}
     >
       <div style={{ height: totalHeight, width: '100%', position: 'relative' }}>
         {visibleRows.map(({ rowIndex, offsetTop, items: rowItems }) => (
@@ -194,12 +194,10 @@ export function VirtualGrid<T>({
             key={rowIndex}
             style={{
               position: 'absolute',
-              top: 0,
+              top: offsetTop,
               left: 0,
               right: 0,
               height: safeRowHeight,
-              transform: `translate3d(0, ${offsetTop}px, 0)`,
-              willChange: 'transform',
             }}
             className="px-2"
           >

@@ -13,6 +13,8 @@ import {
   PlaybackEngine,
   supportsNativeHlsPlayback,
   selectInitialStreamEngine,
+  computeWebOsHlsBufferConfig,
+  isWebOsTvRuntime,
 } from '../src/services/PlaybackEngine';
 import {
   RemoteController,
@@ -37,6 +39,7 @@ import {
   isGenuineEpgProgram,
   cleanEpgDescription,
   buildTodaySchedule,
+  resolveRestoredChannelBrowserState,
 } from '../src/components/LiveTv/ChannelBrowser';
 import {
   normalizeQuickPickerGroup,
@@ -1008,4 +1011,130 @@ test('RadioStageView helpers, 4 distinct radio layouts, StorageService radioInte
   assert.equal(/backdrop-blur|backdrop-filter/.test(radioSrc), false);
   assert.equal(/transition-all|transition:\s*all\b/.test(radioSrc), false);
   assert.equal(/\b(TODO|FIXME)\b/.test(radioSrc), false);
+});
+
+test('webOS TV speed & non-blocking stream optimizations enforce lean MSE bounds, proxy Keep-Alive, and zero-re-render invariants', async () => {
+  // 1. Lean webOS MSE buffer config prevents 5s Blink GC stalls while honoring user bufferSec
+  const smallBuf = computeWebOsHlsBufferConfig(10);
+  assert.equal(smallBuf.liveBackBufferLength, 0);
+  assert.equal(smallBuf.backBufferLength, 6);
+  assert.equal(smallBuf.maxBufferLength, 10);
+  assert.equal(smallBuf.maxMaxBufferLength, 16);
+  assert.equal(smallBuf.maxBufferSize, 30 * 1024 * 1024);
+
+  const largeBuf = computeWebOsHlsBufferConfig(60);
+  assert.equal(largeBuf.maxBufferLength, 30);
+  assert.equal(largeBuf.maxMaxBufferLength, 45);
+  assert.equal(largeBuf.liveBackBufferLength, 0);
+
+  // Non-webOS Node runtime detects false
+  assert.equal(isWebOsTvRuntime(), false);
+
+  // 2. Bundled proxy exports pooled HTTP/HTTPS Keep-Alive agents & DNS cache helpers
+  const proxyCore = await import('../bundled-service/proxyCore.js');
+  const core = proxyCore.default || proxyCore;
+  assert.equal((core.httpKeepAliveAgent as any).keepAlive, true);
+  assert.equal((core.httpsStrictAgent as any).keepAlive, true);
+  assert.equal((core.httpsPermissiveAgent as any).keepAlive, true);
+  assert.equal(typeof core.getResolvedDnsCacheSize, 'function');
+  assert.equal(typeof core.clearResolvedDnsCache, 'function');
+
+  // 3. UI zero-re-render & compositor pass-through invariants
+  const root = path.resolve(process.cwd());
+  const osdSrc = fs.readFileSync(path.join(root, 'src/components/Player/OSD.tsx'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(root, 'src/components/Player/VideoPlayer.tsx'), 'utf8');
+  const homeSrc = fs.readFileSync(path.join(root, 'src/components/Home/HomeScreen.tsx'), 'utf8');
+  const sleepSrc = fs.readFileSync(path.join(root, 'src/components/Player/SleepTimerOverlay.tsx'), 'utf8');
+
+  const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+  const engineSrc = fs.readFileSync(path.join(root, 'src/services/PlaybackEngine.ts'), 'utf8');
+
+  assert.equal(osdSrc.includes('if (!isVisible) {\n    return null;\n  }'), true);
+  assert.equal(playerSrc.includes('isMetricsVisibleRef.current'), true);
+  assert.equal(playerSrc.includes('settings.streamClockStyle'), true);
+  assert.equal(playerSrc.includes('<Clock '), false);
+  assert.equal(playerSrc.includes('onSignedTokenExpired'), false);
+  assert.equal(appSrc.includes('refreshStalePortals'), false);
+  assert.equal(engineSrc.includes('onSignedTokenExpired()'), false);
+  assert.equal(homeSrc.includes('nowMinuteBucket'), true);
+  assert.equal(homeSrc.includes('favoriteIdSet.has('), true);
+  assert.equal(/transition-all|transition:\s*all\b/.test(sleepSrc), false);
+});
+
+test('ChannelBrowser preserves last selected category and channel cursor instead of resetting to ALL #0', (t) => {
+  const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const memStorage = createMemoryStorage();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: memStorage,
+    configurable: true,
+    writable: true,
+  });
+  t.after(() => {
+    if (prevStorage === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: prevStorage,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  StorageService.saveLastLiveCategoryState({
+    selectedGroup: 'Sports',
+    focusedChannelId: 'ch-s2',
+    focusedIndex: 1,
+    sortBy: 'default',
+  });
+  const persisted = StorageService.getLastLiveCategoryState();
+  assert.deepEqual(persisted, {
+    selectedGroup: 'Sports',
+    focusedChannelId: 'ch-s2',
+    focusedIndex: 1,
+    sortBy: 'default',
+  });
+
+  const channels: Channel[] = [
+    { id: 'ch-n1', num: 1, name: 'News 1', group: 'News', streamUrl: 'http://x/1.m3u8' },
+    { id: 'ch-s1', num: 2, name: 'Sport 1', group: 'Sports', streamUrl: 'http://x/2.m3u8' },
+    { id: 'ch-s2', num: 3, name: 'Sport 2', group: 'Sports', streamUrl: 'http://x/3.m3u8' },
+    { id: 'ch-s3', num: 4, name: 'Sport 3', group: 'Sports', streamUrl: 'http://x/4.m3u8' },
+  ];
+
+  // Even when currentChannel is in 'News', reopening ChannelBrowser must stay in 'Sports' at 'ch-s2' (index 1)
+  const restored = resolveRestoredChannelBrowserState({
+    channels,
+    savedState: {
+      selectedGroup: 'Sports',
+      focusedChannelId: 'ch-s2',
+      focusedIndex: 1,
+      sortBy: 'default',
+      searchQuery: '',
+      isSearchOpen: false,
+    },
+    currentChannel: channels[0],
+    activePlayingChannel: null,
+    favoriteIds: [],
+  });
+  assert.equal(restored.selectedGroup, 'Sports');
+  assert.equal(restored.focusedIndex, 1);
+
+  // If saved category no longer exists in the playlist, gracefully fall back to ALL
+  const fallback = resolveRestoredChannelBrowserState({
+    channels,
+    savedState: {
+      selectedGroup: 'Deleted Category',
+      focusedChannelId: 'missing',
+      focusedIndex: 5,
+      sortBy: 'default',
+      searchQuery: '',
+      isSearchOpen: false,
+    },
+    currentChannel: channels[0],
+    activePlayingChannel: null,
+    favoriteIds: [],
+  });
+  assert.equal(fallback.selectedGroup, 'ALL');
+  assert.equal(fallback.focusedIndex, 0);
 });

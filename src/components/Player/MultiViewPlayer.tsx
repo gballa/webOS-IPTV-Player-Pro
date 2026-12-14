@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { AppSettings, Channel } from '../../types/iptv';
-import { PlaybackEngine } from '../../services/PlaybackEngine';
+import { PlaybackEngine, isWebOsTvRuntime } from '../../services/PlaybackEngine';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
 import { ChannelLogo } from '../Common/ChannelLogo';
 import { isRadioStreamChannel } from './RadioStageView';
@@ -33,6 +33,10 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
     return safeChannels[(idx + 1) % safeChannels.length] || initialPrimaryChannel;
   });
   const [activePane, setActivePane] = useState<'left' | 'right'>('left');
+  // Consumer LG webOS TVs expose a single hardware video decoder pipeline; decode only the focused pane on webOS
+  const isSingleDecoderTv = isWebOsTvRuntime();
+  const isLeftDecoding = !isSingleDecoderTv || activePane === 'left';
+  const isRightDecoding = !isSingleDecoderTv || activePane === 'right';
 
   const leftVideoRef = useRef<HTMLVideoElement | null>(null);
   const rightVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -56,12 +60,18 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
   // Mount Left Engine
   useEffect(() => {
     const videoEl = leftVideoRef.current;
-    if (!videoEl || !leftChannel?.streamUrl) return;
+    if (!isLeftDecoding || !videoEl || !leftChannel?.streamUrl) {
+      if (leftEngineRef.current) {
+        leftEngineRef.current.destroy();
+        leftEngineRef.current = null;
+      }
+      return;
+    }
     const engine = new PlaybackEngine(
       {},
       {
         playerEngine: settings.playerEngine,
-        bufferSizeSec: Math.min(settings.bufferSizeSec || 20, 15),
+        bufferSizeSec: Math.min(settings.bufferSizeSec || 20, 12),
         aggressiveBufferManagement: true,
         maxRecoveryAttempts: 2,
         proxyTransport: settings.proxyTransport,
@@ -79,17 +89,23 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
       engine.destroy();
       if (leftEngineRef.current === engine) leftEngineRef.current = null;
     };
-  }, [leftChannel.id, leftChannel.streamUrl, leftChannel.isAudioOnly, settings.playerEngine, settings.bufferSizeSec, settings.proxyTransport]);
+  }, [isLeftDecoding, leftChannel.id, leftChannel.streamUrl, leftChannel.isAudioOnly, settings.playerEngine, settings.bufferSizeSec, settings.proxyTransport]);
 
   // Mount Right Engine
   useEffect(() => {
     const videoEl = rightVideoRef.current;
-    if (!videoEl || !rightChannel?.streamUrl) return;
+    if (!isRightDecoding || !videoEl || !rightChannel?.streamUrl) {
+      if (rightEngineRef.current) {
+        rightEngineRef.current.destroy();
+        rightEngineRef.current = null;
+      }
+      return;
+    }
     const engine = new PlaybackEngine(
       {},
       {
         playerEngine: settings.playerEngine,
-        bufferSizeSec: Math.min(settings.bufferSizeSec || 20, 15),
+        bufferSizeSec: Math.min(settings.bufferSizeSec || 20, 12),
         aggressiveBufferManagement: true,
         maxRecoveryAttempts: 2,
         proxyTransport: settings.proxyTransport,
@@ -107,7 +123,7 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
       engine.destroy();
       if (rightEngineRef.current === engine) rightEngineRef.current = null;
     };
-  }, [rightChannel.id, rightChannel.streamUrl, rightChannel.isAudioOnly, settings.playerEngine, settings.bufferSizeSec, settings.proxyTransport]);
+  }, [isRightDecoding, rightChannel.id, rightChannel.streamUrl, rightChannel.isAudioOnly, settings.playerEngine, settings.bufferSizeSec, settings.proxyTransport]);
 
   // Route Audio Focus
   useEffect(() => {
@@ -150,7 +166,12 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
     return () => unsubscribe();
   }, [activePane, leftChannel, rightChannel, stepPaneChannel, onPromoteChannel, onExit]);
 
-  const renderPane = (pane: 'left' | 'right', ch: Channel, videoRef: React.RefObject<HTMLVideoElement | null>) => {
+  const renderPane = (
+    pane: 'left' | 'right',
+    ch: Channel,
+    videoRef: React.RefObject<HTMLVideoElement | null>,
+    isDecoding: boolean
+  ) => {
     const isFocused = activePane === pane;
     return (
       <div
@@ -166,8 +187,17 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
           autoPlay
           playsInline
           muted={!isFocused}
-          className="w-full h-full object-contain bg-black"
+          className={`w-full h-full object-contain bg-black ${isDecoding ? '' : 'hidden'}`}
         />
+        {!isDecoding && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#080d1a] px-6 text-center">
+            <ChannelLogo channelName={ch.name} logoUrl={ch.logo} size="lg" />
+            <div className="text-base font-black text-white truncate max-w-full">{ch.name}</div>
+            <div className="text-xs font-semibold text-zinc-400">
+              Press {pane === 'left' ? '◀' : '▶'} to switch live hardware decoder here
+            </div>
+          </div>
+        )}
 
         {/* Top Bar */}
         <div
@@ -269,8 +299,8 @@ export const MultiViewPlayer: React.FC<MultiViewPlayerProps> = ({
 
       {/* Split Screen */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
-        {renderPane('left', leftChannel, leftVideoRef)}
-        {renderPane('right', rightChannel, rightVideoRef)}
+        {renderPane('left', leftChannel, leftVideoRef, isLeftDecoding)}
+        {renderPane('right', rightChannel, rightVideoRef, isRightDecoding)}
       </div>
     </div>
   );

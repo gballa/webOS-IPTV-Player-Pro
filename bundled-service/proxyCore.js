@@ -63,16 +63,43 @@ const TWO_PART_SUFFIXES = {
   'co.in': true,
 };
 
-// Bounded LRU maps for compact proxy sessions (`sid`), diagnostics, DNS DoH fallback, and portal guide caches
+// Bounded LRU maps for compact proxy sessions (`sid`), diagnostics, DNS caches, and portal guide caches
 const sessionStore = new Map();
 const diagnosticsStore = new Map();
 const dnsFallbackCache = new Map();
+const resolvedDnsCache = new Map();
 const guideCacheStore = new Map();
 const MAX_DNS_FALLBACK_CACHE = 512;
 const DNS_FALLBACK_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const MAX_RESOLVED_DNS_CACHE = 512;
+const RESOLVED_DNS_TTL_MS = 3 * 60 * 1000; // 3 minutes
 const MAX_GUIDE_CACHE = 16;
 const GUIDE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_GUIDE_PAGE_BYTES = 512 * 1024; // 512 KB bounded HTML page cap
+
+// Shared HTTP/HTTPS Keep-Alive agents eliminate per-segment TCP + TLS handshakes on TV Wi-Fi
+const httpKeepAliveAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 16,
+  maxFreeSockets: 6,
+});
+const httpsStrictAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 16,
+  maxFreeSockets: 6,
+  maxCachedSessions: 32,
+  rejectUnauthorized: true,
+});
+const httpsPermissiveAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 16,
+  maxFreeSockets: 6,
+  maxCachedSessions: 32,
+  rejectUnauthorized: false,
+});
 
 function supportsMinTlsVersion() {
   try {
@@ -816,8 +843,35 @@ function resolveViaPublicDnsFallback(hostname, allowPrivateLan, callback) {
   tryDohChain();
 }
 
+function getCachedResolvedDns(hostname, allowPrivateLan) {
+  const key = (allowPrivateLan ? '1:' : '0:') + hostname.toLowerCase();
+  const hit = resolvedDnsCache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt < Date.now()) {
+    resolvedDnsCache.delete(key);
+    return null;
+  }
+  return hit;
+}
+
+function setCachedResolvedDns(hostname, allowPrivateLan, primaryIp, altIps) {
+  const key = (allowPrivateLan ? '1:' : '0:') + hostname.toLowerCase();
+  if (resolvedDnsCache.has(key)) {
+    resolvedDnsCache.delete(key);
+  } else if (resolvedDnsCache.size >= MAX_RESOLVED_DNS_CACHE) {
+    const oldest = resolvedDnsCache.keys().next().value;
+    if (oldest) resolvedDnsCache.delete(oldest);
+  }
+  resolvedDnsCache.set(key, {
+    primaryIp: primaryIp,
+    altIps: Array.isArray(altIps) ? altIps : [],
+    expiresAt: Date.now() + RESOLVED_DNS_TTL_MS,
+  });
+}
+
 /**
  * Resolves hostname and enforces SSRF IP validation on all resolved addresses.
+ * Uses a fast SSRF-validated LRU DNS cache to eliminate per-segment DNS latency.
  * Automatically recovers from DNS sinkholes (`0.0.0.0`) or filtered resolvers via Cloudflare/Google DNS & DoH
  * unless `disablePublicDnsFallback` is explicitly set.
  */
@@ -844,6 +898,12 @@ function resolveAndValidateTarget(hostname, allowPrivateLan, callback, disablePu
     return;
   }
 
+  const cachedResolution = getCachedResolvedDns(hostname, allowPrivateLan);
+  if (cachedResolution) {
+    callback(null, cachedResolution.primaryIp, cachedResolution.altIps);
+    return;
+  }
+
   let sinkholed = false;
 
   function failOrTryPublicFallback() {
@@ -860,6 +920,7 @@ function resolveAndValidateTarget(hostname, allowPrivateLan, callback, disablePu
 
     resolveViaPublicDnsFallback(hostname, allowPrivateLan, function (fbErr, resolvedIp) {
       if (!fbErr && resolvedIp) {
+        setCachedResolvedDns(hostname, allowPrivateLan, resolvedIp, []);
         callback(null, resolvedIp);
         return;
       }
@@ -896,7 +957,10 @@ function resolveAndValidateTarget(hostname, allowPrivateLan, callback, disablePu
         nonSinkhole.push(addresses[i]);
       }
       if (nonSinkhole.length > 0) {
-        callback(null, nonSinkhole[0], nonSinkhole.slice(1));
+        const primary = nonSinkhole[0];
+        const alts = nonSinkhole.slice(1);
+        setCachedResolvedDns(hostname, allowPrivateLan, primary, alts);
+        callback(null, primary, alts);
         return;
       }
       failOrTryPublicFallback();
@@ -945,6 +1009,7 @@ function resolveAndValidateTarget(hostname, allowPrivateLan, callback, disablePu
         .filter(function (addr) {
           return addr && addr !== primaryAddr;
         });
+      setCachedResolvedDns(hostname, allowPrivateLan, primaryAddr, altAddrs);
       callback(null, primaryAddr, altAddrs);
     });
   });
@@ -1465,6 +1530,9 @@ function resolveProxyContextFromQuery(queryParams, reqHeaders) {
  * Core HTTP/HTTPS Stream & Manifest Proxy Handler (`GET /api/dns/proxy` & `/api/dns/proxy/:virtualFile`)
  */
 function handleStreamProxyRequest(req, res, options) {
+  if (req && req.socket && typeof req.socket.setNoDelay === 'function') {
+    req.socket.setNoDelay(true);
+  }
   setCorsHeaders(res);
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
@@ -1670,6 +1738,11 @@ function handleStreamProxyRequest(req, res, options) {
         path: currentUrlObj.rawPathAndQuery,
         method: req.method === 'HEAD' ? 'HEAD' : 'GET',
         headers: reqHeaders,
+        agent: isHttps
+          ? transport.allowPermissiveTls
+            ? httpsPermissiveAgent
+            : httpsStrictAgent
+          : httpKeepAliveAgent,
       };
 
       if (isHttps) {
@@ -1993,6 +2066,7 @@ function handleStreamProxyRequest(req, res, options) {
         }
 
         const respCtLower = String(proxyRes.headers['content-type'] || '').toLowerCase();
+        const respEncLower = String(proxyRes.headers['content-encoding'] || '').toLowerCase();
         const isImmediateAudioHeader =
           (respCtLower.indexOf('audio/') === 0 && respCtLower.indexOf('mpegurl') === -1) ||
           Boolean(
@@ -2000,7 +2074,36 @@ function handleStreamProxyRequest(req, res, options) {
               proxyRes.headers['icy-metaint'] ||
               proxyRes.headers['icy-br']
           );
-        const targetPeekBytes = isImmediateAudioHeader ? 1 : SNIFF_PEEK_BYTES;
+        const isConfirmedBinaryMedia =
+          transport.demuxSniffMode !== 'force_hls' &&
+          respEncLower.indexOf('gzip') === -1 &&
+          respEncLower.indexOf('deflate') === -1 &&
+          (respCtLower.indexOf('video/mp2t') === 0 ||
+            respCtLower.indexOf('video/mp4') === 0 ||
+            respCtLower.indexOf('video/iso.segment') === 0 ||
+            isImmediateAudioHeader);
+
+        // Zero-copy streaming fast-path: skip 4 KB peek buffer for confirmed binary video/audio chunks
+        if (isConfirmedBinaryMedia) {
+          finalizeStreamDecision(Buffer.alloc(0), false);
+          proxyRes.on('error', function (streamErr) {
+            if (!res.headersSent) {
+              recordAndSendError(
+                502,
+                'Upstream stream interrupted: ' + streamErr.message,
+                streamErr.code || 'STREAM_INTERRUPTED',
+                currentUrlObj.href
+              );
+            } else {
+              try {
+                res.end();
+              } catch (e) {}
+            }
+          });
+          return;
+        }
+
+        const targetPeekBytes = SNIFF_PEEK_BYTES;
 
         function onPeekData(chunk) {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -2041,6 +2144,11 @@ function handleStreamProxyRequest(req, res, options) {
       });
 
       activeUpstreamReq = proxyReq;
+      proxyReq.on('socket', function (sock) {
+        if (sock && typeof sock.setNoDelay === 'function') {
+          sock.setNoDelay(true);
+        }
+      });
       proxyReq.setTimeout(15000, function () {
         proxyReq.destroy(new Error('Upstream connection timed out'));
       });
@@ -2811,6 +2919,15 @@ module.exports = {
   registerSession: registerSession,
   getSession: getSession,
   getDiagnostic: getDiagnostic,
+  getResolvedDnsCacheSize: function () {
+    return resolvedDnsCache.size;
+  },
+  clearResolvedDnsCache: function () {
+    resolvedDnsCache.clear();
+  },
+  httpKeepAliveAgent: httpKeepAliveAgent,
+  httpsStrictAgent: httpsStrictAgent,
+  httpsPermissiveAgent: httpsPermissiveAgent,
   handleStreamProxyRequest: handleStreamProxyRequest,
   handleJsonBootstrapRequest: handleJsonBootstrapRequest,
   handleProxySessionRegister: handleProxySessionRegister,

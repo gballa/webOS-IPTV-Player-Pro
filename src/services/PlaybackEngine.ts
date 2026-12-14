@@ -52,6 +52,29 @@ export interface BoundListener {
   listener: EventListener;
 }
 
+export function isWebOsTvRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as any;
+  return Boolean(w.webOS || w.PalmSystem);
+}
+
+/**
+ * Computes TV-safe hls.js MSE buffer limits that stay under LG webOS's ~150–200 MB
+ * Blink GC cliff while still honoring the user's configured buffer size.
+ */
+export function computeWebOsHlsBufferConfig(bufferSec: number) {
+  const boundedSec = Math.max(1, Math.min(90, bufferSec || 20));
+  const maxBufferLength = Math.max(8, Math.min(30, boundedSec));
+  const maxMaxBufferLength = Math.max(16, Math.min(45, Math.round(boundedSec * 1.5)));
+  return {
+    maxBufferLength,
+    maxMaxBufferLength,
+    backBufferLength: 6,
+    liveBackBufferLength: 0,
+    maxBufferSize: 30 * 1024 * 1024,
+  };
+}
+
 export function supportsNativeHlsPlayback(videoEl: HTMLVideoElement | null): boolean {
   return Boolean(
     videoEl &&
@@ -210,10 +233,12 @@ export class PlaybackEngine {
     const boundedSec = Math.max(1, Math.min(90, bufferSec));
 
     if (this.hls) {
-      this.hls.config.maxBufferLength = Math.max(25, boundedSec);
-      this.hls.config.maxMaxBufferLength = Math.max(60, boundedSec * 2);
-      this.hls.config.backBufferLength = 12;
-      this.hls.config.maxBufferSize = 48 * 1024 * 1024;
+      const hlsBuf = computeWebOsHlsBufferConfig(boundedSec);
+      this.hls.config.maxBufferLength = hlsBuf.maxBufferLength;
+      this.hls.config.maxMaxBufferLength = hlsBuf.maxMaxBufferLength;
+      this.hls.config.backBufferLength = hlsBuf.backBufferLength;
+      this.hls.config.liveBackBufferLength = hlsBuf.liveBackBufferLength;
+      this.hls.config.maxBufferSize = hlsBuf.maxBufferSize;
       this.hls.config.lowLatencyMode = false;
       this.hls.config.highBufferWatchdogPeriod = 3;
       this.hls.config.liveSyncDurationCount = 3;
@@ -241,8 +266,8 @@ export class PlaybackEngine {
           this.mpegtsPlayer._config.lazyLoadMaxDuration = boundedSec;
           this.mpegtsPlayer._config.liveBufferLatencyChasing = false;
           this.mpegtsPlayer._config.liveBufferLatencyChasingOnPaused = false;
-          this.mpegtsPlayer._config.autoCleanupMaxBackwardDuration = 16;
-          this.mpegtsPlayer._config.autoCleanupMinBackwardDuration = 8;
+          this.mpegtsPlayer._config.autoCleanupMaxBackwardDuration = 8;
+          this.mpegtsPlayer._config.autoCleanupMinBackwardDuration = 4;
         }
       } catch (e) {
         console.warn('[PlaybackEngine] Could not dynamically reconfigure mpegts buffer:', e);
@@ -457,6 +482,7 @@ export class PlaybackEngine {
     }
 
     const bufferSec = Math.max(1, Math.min(90, this.options.bufferSizeSec || 20));
+    const hlsBuf = computeWebOsHlsBufferConfig(bufferSec);
     this.hls = new HlsCtor({
       enableWorker: true,
       capLevelToPlayerSize: false, // Prevent ABR level-switch freezes on live IPTV
@@ -474,10 +500,11 @@ export class PlaybackEngine {
       // Generous fragment/manifest timeouts for slow IPTV origins without aborting in-flight 1080p .ts downloads
       fragLoadingTimeOut: 20000,
       manifestLoadingTimeOut: 12000,
-      backBufferLength: 12,
-      maxBufferLength: Math.max(25, bufferSec),
-      maxMaxBufferLength: Math.max(60, bufferSec * 2),
-      maxBufferSize: 48 * 1024 * 1024,
+      backBufferLength: hlsBuf.backBufferLength,
+      liveBackBufferLength: hlsBuf.liveBackBufferLength,
+      maxBufferLength: hlsBuf.maxBufferLength,
+      maxMaxBufferLength: hlsBuf.maxMaxBufferLength,
+      maxBufferSize: hlsBuf.maxBufferSize,
       autoStartLoad: true,
       highBufferWatchdogPeriod: 3,
       liveSyncDurationCount: 3,
@@ -574,14 +601,14 @@ export class PlaybackEngine {
           {
             enableWorker: true,
             enableStashBuffer: true,
-            stashInitialSize: 256 * 1024,
+            stashInitialSize: 128 * 1024,
             fixAudioTimestampGap: true,
             lazyLoad: false,
             lazyLoadMaxDuration: bufferSec,
             deferLoadAfterSourceOpen: false,
             autoCleanupSourceBuffer: true,
-            autoCleanupMaxBackwardDuration: 16,
-            autoCleanupMinBackwardDuration: 8,
+            autoCleanupMaxBackwardDuration: 8,
+            autoCleanupMinBackwardDuration: 4,
             liveBufferLatencyChasing: false,
             liveBufferLatencyChasingOnPaused: false,
           }
@@ -737,19 +764,9 @@ export class PlaybackEngine {
           return;
         }
 
-        // Upstream HTTP error handling: refresh expired signed tokens, retry transient 5xx/429 once, and surface exact cause
+        // Upstream HTTP error handling: retry transient 5xx/429 once, and surface exact cause without reloading playlists
         if (diag && diag.status >= 400) {
           const st = diag.status;
-          const isSignedCandidate =
-            (st === 401 || st === 403 || st === 404 || st === 410) &&
-            JsonPortalService.isEphemeralSignedStreamUrl(this.currentUrl);
-          if (isSignedCandidate && this.callbacks.onSignedTokenExpired) {
-            const refreshed = await this.callbacks.onSignedTokenExpired();
-            if (refreshed || seqAtFallback !== this.loadSeq || this.isDestroyed) {
-              return;
-            }
-          }
-
           const isTransientHttp = st === 429 || st === 500 || st === 502 || st === 503 || st === 504;
           if (isTransientHttp && !this.hasRetriedTransient) {
             this.hasRetriedTransient = true;
@@ -1062,22 +1079,18 @@ export class PlaybackEngine {
   }
 
   private handleWatchdogFailure(reason: string) {
+    // Release failed decoder/MSE buffers immediately to prevent webOS OOM restarts; let user retry or zap manually
+    this.teardownActiveMedia();
     this.callbacks.onStatusChange?.('error', reason);
-    clearTimeout(this.failureTimer);
-    // Auto advance channel if dead
-    const seqAtFailure = this.loadSeq;
-    this.failureTimer = setTimeout(() => {
-      if (!this.isDestroyed && seqAtFailure === this.loadSeq) {
-        this.callbacks.onRequestNextChannel?.();
-      }
-    }, 3500);
   }
 
   /**
-   * Real-time metrics sampler for OSD diagnostics (1Hz cadence with hash deduplication)
+   * Real-time metrics sampler for OSD diagnostics (1Hz cadence with hash deduplication).
+   * Skipped completely when no `onMetricsUpdate` callback is registered (e.g. ambient/preview players).
    */
   private startMetricsMonitor() {
     clearInterval(this.metricsTimer);
+    if (!this.callbacks.onMetricsUpdate) return;
     let lastHash = '';
     this.metricsTimer = setInterval(() => {
       if (!this.video || this.video.paused || this.isDestroyed || this.activeMediaSeq !== this.loadSeq) {

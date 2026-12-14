@@ -14,7 +14,7 @@ import { PinEntryModal } from '../Common/PinEntryModal';
 import { ChannelLogo } from '../Common/ChannelLogo';
 import { useToast } from '../Common/TvToastContext';
 import { globalRemote, RemoteEvent } from '../../services/RemoteController';
-import { AlertCircle, ArrowRightLeft, Clock, Play, Radio, RefreshCw } from 'lucide-react';
+import { AlertCircle, ArrowRightLeft, Play, Radio, RefreshCw } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 
 const EMPTY_UNLOCKED_GROUPS: ReadonlySet<string> = new Set();
@@ -48,6 +48,7 @@ interface VideoPlayerProps {
   onOpenSettings?: () => void;
   onExitPlayer?: () => void;
   sleepTimerRemainingSec?: number | null;
+  sleepTimerEndsAt?: number | null;
   onSetSleepTimer?: (minutes: number) => void;
   onCancelSleepTimer?: () => void;
 }
@@ -69,6 +70,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onOpenSettings,
   onExitPlayer,
   sleepTimerRemainingSec,
+  sleepTimerEndsAt,
   onSetSleepTimer,
   onCancelSleepTimer,
 }) => {
@@ -101,6 +103,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
   const [isAudioModalOpen, setIsAudioModalOpen] = useState(false);
   const [isQuickPickerOpen, setIsQuickPickerOpen] = useState(false);
+  const latestMetricsRef = useRef<StreamMetrics | null>(null);
+  const isMetricsVisibleRef = useRef<boolean>(true);
+  isMetricsVisibleRef.current = isOsdVisible || isInfoModalOpen;
+
+  // Flush latest cached stream metrics only when OSD or Stream Info opens (0Hz React re-renders while watching)
+  useEffect(() => {
+    if ((isOsdVisible || isInfoModalOpen) && latestMetricsRef.current) {
+      setMetrics(latestMetricsRef.current);
+    }
+  }, [isOsdVisible, isInfoModalOpen]);
 
   // Timers & Throttling
   const numberTimeoutRef = useRef<any>(null);
@@ -211,9 +223,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [channels, channelIndexById, channel.id, settings, unlockedGroups, onChannelChange, triggerZapBanner]);
 
-  const handleNextChannelRef = useRef<() => void>(handleNextChannel);
-  handleNextChannelRef.current = handleNextChannel;
-
   const effectiveHeaders = useMemo(
     () => JsonPortalService.resolveEffectiveChannelHeaders(channel, playlists),
     [channel, playlists]
@@ -252,9 +261,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   initialAudioOnlyRef.current = isAudioChannel;
   const initialLockedRef = useRef(isCurrentChannelLocked);
   initialLockedRef.current = isCurrentChannelLocked;
-  const refreshedTokenForChannelRef = useRef<string | null>(null);
-  const latestChannelAndRefreshRef = useRef({ channel, onRefreshSource });
-  latestChannelAndRefreshRef.current = { channel, onRefreshSource };
 
   // Initialize persistent PlaybackEngine (only when engine type or recovery attempts config changes)
   useEffect(() => {
@@ -267,7 +273,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (err) setErrorMessage(err);
           else if (newStatus === 'playing') setErrorMessage(null);
         },
-        onMetricsUpdate: (m) => setMetrics(m),
+        onMetricsUpdate: (m) => {
+          latestMetricsRef.current = m;
+          if (isMetricsVisibleRef.current) {
+            setMetrics(m);
+          }
+        },
         onTracksDiscovered: (aTracks, sTracks) => {
           setAudioTracks(aTracks);
           setSubtitleTracks(sTracks);
@@ -278,31 +289,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             placement: 'top',
             durationMs: 3800,
           });
-        },
-        onSignedTokenExpired: async () => {
-          const seqAtRefresh = zapSeqRef.current;
-          const { channel: curCh, onRefreshSource: refreshFn } = latestChannelAndRefreshRef.current;
-          if (!refreshFn || !curCh.sourceId || refreshedTokenForChannelRef.current === curCh.id) {
-            return false;
-          }
-          refreshedTokenForChannelRef.current = curCh.id;
-          showToastRef.current('Refreshing expired portal stream token…', {
-            variant: 'info',
-            placement: 'top',
-            durationMs: 3800,
-          });
-
-          const refreshedCh = await refreshFn(curCh.sourceId, curCh.id);
-          if (seqAtRefresh !== zapSeqRef.current) {
-            return false;
-          }
-          if (refreshedCh && refreshedCh.streamUrl && refreshedCh.streamUrl !== curCh.streamUrl) {
-            return true;
-          }
-          return false;
-        },
-        onRequestNextChannel: () => {
-          handleNextChannelRef.current();
         },
       },
       {
@@ -364,9 +350,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [channel.streamUrl, effectiveHeaders, isAudioChannel, isCurrentChannelLocked]);
 
-  // Reset token refresh state and show OSD on direct channel open (skip when CH_UP/CH_DOWN zap banner is active)
+  // Show OSD on direct channel open (skip when CH_UP/CH_DOWN zap banner is active)
   useEffect(() => {
-    refreshedTokenForChannelRef.current = null;
     if (suppressNextOsdOnZapRef.current) {
       suppressNextOsdOnZapRef.current = false;
       return;
@@ -1020,26 +1005,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         !isZapBannerVisible &&
         !numberBuffer && (() => {
           const pos = settings.streamClockPosition || 'top-right';
+          const clockStyle = settings.streamClockStyle || 'minimal_sans';
           const posClasses =
             pos === 'top-left'
               ? sleepTimerRemainingSec && sleepTimerRemainingSec > 0
-                ? 'top-20 left-8'
-                : 'top-7 left-8'
+                ? 'top-20 left-6'
+                : 'top-5 left-6'
               : pos === 'bottom-right'
-              ? 'bottom-7 right-8'
+              ? 'bottom-5 right-6'
               : pos === 'bottom-left'
-              ? 'bottom-7 left-8'
-              : 'top-7 right-8';
+              ? 'bottom-5 left-6'
+              : 'top-5 right-6';
+          const styleClasses =
+            clockStyle === 'cinema_mono'
+              ? 'font-mono text-base sm:text-lg font-extrabold tracking-widest tabular-nums text-white/85 bg-black/25 px-2.5 py-0.5 rounded-md'
+              : clockStyle === 'editorial_serif'
+              ? 'font-serif text-lg sm:text-xl font-semibold tracking-normal tabular-nums text-white/90'
+              : clockStyle === 'thin_oled'
+              ? 'font-sans text-lg sm:text-xl font-light tracking-[0.14em] tabular-nums text-white/85'
+              : 'font-sans text-lg sm:text-xl font-bold tracking-tight tabular-nums text-white/85';
           return (
             <div
               aria-hidden="true"
-              className={`absolute ${posClasses} z-30 pointer-events-none select-none px-3.5 py-2 rounded-2xl bg-[var(--tv-bg-elevated)]/90 border border-[var(--tv-border)] text-[var(--tv-text-primary)] shadow-xl flex items-center space-x-2 font-mono`}
+              className={`absolute ${posClasses} z-30 pointer-events-none select-none leading-none text-shadow-tv ${styleClasses}`}
             >
-              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-              <Clock className="w-4 h-4 text-[var(--tv-accent)] shrink-0" />
-              <span className="text-base sm:text-lg font-black tracking-wider leading-none">
-                {streamClockStr}
-              </span>
+              {streamClockStr}
             </div>
           );
         })()}
@@ -1059,6 +1049,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Sleep Timer Floating Overlay HUD */}
       <SleepTimerOverlay
         remainingSeconds={sleepTimerRemainingSec ?? null}
+        endsAt={sleepTimerEndsAt ?? null}
         onSetTimerMinutes={onSetSleepTimer ?? (() => {})}
         onCancelTimer={onCancelSleepTimer ?? (() => {})}
       />

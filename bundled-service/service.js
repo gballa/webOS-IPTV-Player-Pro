@@ -346,6 +346,13 @@ try {
   // Running outside LG webOS where `webos-service` is not present
 }
 
+server.keepAliveTimeout = 30000;
+server.on('connection', function (socket) {
+  if (socket && typeof socket.setNoDelay === 'function') {
+    socket.setNoDelay(true);
+  }
+});
+
 server.listen(PORT, '0.0.0.0', function () {
   const lan = companionCore.selectPrimaryLanIpv4();
   const displayIp = lan.ip || '127.0.0.1';

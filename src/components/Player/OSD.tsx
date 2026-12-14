@@ -125,13 +125,14 @@ export const OSD: React.FC<OSDProps> = React.memo(({
     ? Math.max(0, Math.min(100, (currentTime / duration) * 100))
     : 0;
 
+  if (!isVisible) {
+    return null;
+  }
+
   return (
     <div
       onMouseMove={onInteract}
-      className={`player-hud absolute inset-0 z-30 flex flex-col justify-between select-none transition-opacity duration-200 ${
-        isVisible ? 'opacity-100 pointer-events-none' : 'opacity-0 pointer-events-none'
-      }`}
-      aria-hidden={!isVisible}
+      className="player-hud absolute inset-0 z-30 flex flex-col justify-between select-none opacity-100 pointer-events-none"
     >
       {/* Whisper-Light Top Row: Clean Exit Action Only (Status slot on right stays unobstructed) */}
       <div

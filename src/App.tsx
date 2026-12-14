@@ -167,7 +167,8 @@ export default function App() {
   const [vodSeries, setVodSeries] = useState<VodItem[]>(() => {
     return hasInitialUserPlaylist ? [] : SAMPLE_VOD.filter((v) => v.type === 'series');
   });
-  const [vodCatalogReady, setVodCatalogReady] = useState(false);
+  const [vodMoviesReady, setVodMoviesReady] = useState(false);
+  const [vodSeriesReady, setVodSeriesReady] = useState(false);
   const [vodCatalogLoading, setVodCatalogLoading] = useState(false);
   const [vodCatalogLoadError, setVodCatalogLoadError] = useState(false);
   const vodLoadAttemptRef = React.useRef(0);
@@ -178,9 +179,9 @@ export default function App() {
     () => !StorageService.isOnboardingCompleted()
   );
 
-  // Unified VOD pool
+  // Unified VOD pool (only merges when Search modal is open so Movies/Series never duplicate RAM)
   const allVodItems = useMemo(
-    () => [...vodMovies, ...vodSeries],
+    () => (vodMovies.length === 0 ? vodSeries : vodSeries.length === 0 ? vodMovies : [...vodMovies, ...vodSeries]),
     [vodMovies, vodSeries]
   );
 
@@ -220,9 +221,9 @@ export default function App() {
     DnsService.ensureBundledServiceAwake();
     DnsService.init(settings);
 
-    // Warm only the two main browsing screens, after startup has had time to settle.
+    // Warm the player and two main browsing screens after startup settles so first play has zero chunk lag.
     const prefetchMainScreens = () => {
-      void Promise.all([loadChannelBrowser(), loadVodBrowser()]);
+      void Promise.all([loadVideoPlayer(), loadChannelBrowser(), loadVodBrowser()]);
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -330,31 +331,49 @@ export default function App() {
     }
   }, [channels, channelsReady, channelsLoading, channelsLoadError, hasUserPlaylistAtRuntime, settings]);
 
-  const loadVodCatalog = useCallback(async (force = false) => {
-    if (vodCatalogReady || (vodCatalogLoading && !force) || (vodCatalogLoadError && !force)) return;
+  const loadVodCatalog = useCallback(async (scope: 'movie' | 'series' | 'all' = 'all', force = false) => {
+    const needMovies = (scope === 'movie' || scope === 'all') && (!vodMoviesReady || force);
+    const needSeries = (scope === 'series' || scope === 'all') && (!vodSeriesReady || force);
+    if ((!needMovies && !needSeries) || (vodCatalogLoading && !force) || (vodCatalogLoadError && !force)) return;
     const attempt = ++vodLoadAttemptRef.current;
     setVodCatalogLoading(true);
     setVodCatalogLoadError(false);
     try {
-      const [movies, series] = await withTimeout(
-        Promise.all([IndexedDbService.getVodMoviesStrict(), IndexedDbService.getVodSeriesStrict()]),
-        15000
-      );
-      if (attempt !== vodLoadAttemptRef.current) return;
       const sampleIds = new Set(SAMPLE_VOD.map((item) => item.id));
-      const cleanedMovies = hasUserPlaylistAtRuntime ? movies.filter((item) => !sampleIds.has(item.id)) : movies;
-      const cleanedSeries = hasUserPlaylistAtRuntime ? series.filter((item) => !sampleIds.has(item.id)) : series;
-      setVodMovies(cleanedMovies.length || hasUserPlaylistAtRuntime ? cleanedMovies : SAMPLE_VOD.filter((item) => item.type === 'movie'));
-      setVodSeries(cleanedSeries.length || hasUserPlaylistAtRuntime ? cleanedSeries : SAMPLE_VOD.filter((item) => item.type === 'series'));
-      setVodCatalogReady(true);
-      if (cleanedMovies.length !== movies.length) void IndexedDbService.saveVodMovies(cleanedMovies, true);
-      if (cleanedSeries.length !== series.length) void IndexedDbService.saveVodSeries(cleanedSeries, true);
+      if (needMovies) {
+        const movies = await withTimeout(IndexedDbService.getVodMoviesStrict(), 15000);
+        if (attempt !== vodLoadAttemptRef.current) return;
+        const cleanedMovies = hasUserPlaylistAtRuntime
+          ? movies.filter((item) => !sampleIds.has(item.id))
+          : movies;
+        setVodMovies(
+          cleanedMovies.length || hasUserPlaylistAtRuntime
+            ? cleanedMovies
+            : SAMPLE_VOD.filter((item) => item.type === 'movie')
+        );
+        setVodMoviesReady(true);
+        if (cleanedMovies.length !== movies.length) void IndexedDbService.saveVodMovies(cleanedMovies, true);
+      }
+      if (needSeries) {
+        const series = await withTimeout(IndexedDbService.getVodSeriesStrict(), 15000);
+        if (attempt !== vodLoadAttemptRef.current) return;
+        const cleanedSeries = hasUserPlaylistAtRuntime
+          ? series.filter((item) => !sampleIds.has(item.id))
+          : series;
+        setVodSeries(
+          cleanedSeries.length || hasUserPlaylistAtRuntime
+            ? cleanedSeries
+            : SAMPLE_VOD.filter((item) => item.type === 'series')
+        );
+        setVodSeriesReady(true);
+        if (cleanedSeries.length !== series.length) void IndexedDbService.saveVodSeries(cleanedSeries, true);
+      }
     } catch {
       if (attempt === vodLoadAttemptRef.current) setVodCatalogLoadError(true);
     } finally {
       if (attempt === vodLoadAttemptRef.current) setVodCatalogLoading(false);
     }
-  }, [vodCatalogReady, vodCatalogLoading, vodCatalogLoadError, hasUserPlaylistAtRuntime]);
+  }, [vodMoviesReady, vodSeriesReady, vodCatalogLoading, vodCatalogLoadError, hasUserPlaylistAtRuntime]);
 
   const continueWithCachedChannels = useCallback(() => {
     setChannelsLoadError(false);
@@ -362,7 +381,8 @@ export default function App() {
   }, []);
   const continueWithoutVodCatalog = useCallback(() => {
     setVodCatalogLoadError(false);
-    setVodCatalogReady(true);
+    setVodMoviesReady(true);
+    setVodSeriesReady(true);
   }, []);
 
   // Parse the bounded local snapshot only after the first app frame, then keep Live TV's
@@ -434,22 +454,24 @@ export default function App() {
   }, [bootPhase, channelsReady, channelsLoading, channelsLoadError, loadChannelCatalog]);
 
   useEffect(() => {
-    if (
-      activeTab === 'vod' ||
-      activeTab === 'series' ||
-      isSearchOpen ||
-      (activeTab === 'home' && settings.homeLayout === 'classic')
-    ) {
-      void loadVodCatalog();
+    if (activeTab === 'vod') {
+      void loadVodCatalog('movie');
+    } else if (activeTab === 'series') {
+      void loadVodCatalog('series');
+    } else if (isSearchOpen) {
+      void loadVodCatalog('all');
     }
-  }, [activeTab, isSearchOpen, settings.homeLayout, loadVodCatalog]);
+  }, [activeTab, isSearchOpen, loadVodCatalog]);
 
-  // Sleep Timer countdown engine
-  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<number | null>(() => {
+  // Sleep Timer countdown engine (timestamp-based: zero 1Hz root <App /> re-renders)
+  const [sleepTimerEndsAt, setSleepTimerEndsAt] = useState<number | null>(() => {
     return settings.sleepTimerMinutes && settings.sleepTimerMinutes > 0
-      ? settings.sleepTimerMinutes * 60
+      ? Date.now() + settings.sleepTimerMinutes * 60 * 1000
       : null;
   });
+  const sleepTimerRemainingSec = sleepTimerEndsAt
+    ? Math.max(1, Math.ceil((sleepTimerEndsAt - Date.now()) / 1000))
+    : null;
 
   // Global channel number direct jump buffer & parental lock
   const [globalNumberBuffer, setGlobalNumberBuffer] = useState('');
@@ -457,31 +479,25 @@ export default function App() {
   const [isGlobalPinOpen, setIsGlobalPinOpen] = useState(false);
   const [pendingGlobalChannel, setPendingGlobalChannel] = useState<Channel | null>(null);
 
-  // Sleep timer ticker: counts down every second and turns off player on expiry
+  // Single expiry timeout instead of a 1Hz interval in root App
   useEffect(() => {
-    if (sleepTimerRemainingSec === null || sleepTimerRemainingSec <= 0) return;
-
-    const interval = setInterval(() => {
-      setSleepTimerRemainingSec((prev) => {
-        if (prev === null || prev <= 1) {
-          setIsFullscreenPlayer(false);
-          return null;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [sleepTimerRemainingSec]);
+    if (!sleepTimerEndsAt) return;
+    const delayMs = Math.max(0, sleepTimerEndsAt - Date.now());
+    const timer = setTimeout(() => {
+      setIsFullscreenPlayer(false);
+      setSleepTimerEndsAt(null);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [sleepTimerEndsAt]);
 
   const handleSetSleepTimer = useCallback((minutes: number) => {
     if (minutes <= 0) {
-      setSleepTimerRemainingSec(null);
+      setSleepTimerEndsAt(null);
       const updated = { ...settings, sleepTimerMinutes: 0 };
       setSettings(updated);
       StorageService.saveSettings(updated);
     } else {
-      setSleepTimerRemainingSec(minutes * 60);
+      setSleepTimerEndsAt(Date.now() + minutes * 60 * 1000);
       const updated = { ...settings, sleepTimerMinutes: minutes };
       setSettings(updated);
       StorageService.saveSettings(updated);
@@ -489,7 +505,7 @@ export default function App() {
   }, [settings]);
 
   const handleCancelSleepTimer = useCallback(() => {
-    setSleepTimerRemainingSec(null);
+    setSleepTimerEndsAt(null);
     const updated = { ...settings, sleepTimerMinutes: 0 };
     setSettings(updated);
     StorageService.saveSettings(updated);
@@ -1183,7 +1199,8 @@ export default function App() {
         setChannelsReady(true);
         setChannelsLoading(false);
         setChannelsLoadError(false);
-        setVodCatalogReady(true);
+        setVodMoviesReady(true);
+        setVodSeriesReady(true);
         setVodCatalogLoading(false);
         setVodCatalogLoadError(false);
         StorageService.saveChannels(DEFAULT_CHANNELS);
@@ -1485,7 +1502,8 @@ export default function App() {
     setChannelsReady(true);
     setChannelsLoading(false);
     setChannelsLoadError(false);
-    setVodCatalogReady(true);
+    setVodMoviesReady(true);
+    setVodSeriesReady(true);
     setVodCatalogLoading(false);
     setVodCatalogLoadError(false);
     StorageService.saveChannels(DEFAULT_CHANNELS);
@@ -1545,28 +1563,6 @@ export default function App() {
 
     await handleRefreshPortalSource(active.id);
   }, [playlists, handleRefreshPortalSource]);
-
-  // Automatically refresh stale JSON Portal sources whose channels embed ephemeral IP/timestamp signatures
-  useEffect(() => {
-    if (bootPhase !== 'done' || showOnboarding) return;
-
-    const refreshStalePortals = () => {
-      for (const src of playlists) {
-        if (src.type !== 'json_api' || !src.enabled) continue;
-        const srcChannels = channels.filter((c) => c.sourceId === src.id);
-        if (JsonPortalService.isPortalCatalogStale(src, srcChannels, 4 * 60 * 1000)) {
-          void handleRefreshPortalSource(src.id);
-        }
-      }
-    };
-
-    const initialTimer = setTimeout(refreshStalePortals, 800);
-    const interval = setInterval(refreshStalePortals, 4 * 60 * 1000);
-    return () => {
-      clearTimeout(initialTimer);
-      clearInterval(interval);
-    };
-  }, [bootPhase, showOnboarding, playlists, channels, handleRefreshPortalSource]);
 
   return (
     <ChunkLoadBoundary failureMessage={t('loader.screenFailed')} retryLabel={t('common.retry')}>
@@ -1648,6 +1644,7 @@ export default function App() {
             }}
             onExitPlayer={() => setIsFullscreenPlayer(false)}
             sleepTimerRemainingSec={sleepTimerRemainingSec}
+            sleepTimerEndsAt={sleepTimerEndsAt}
             onSetSleepTimer={handleSetSleepTimer}
             onCancelSleepTimer={handleCancelSleepTimer}
           />
@@ -1794,20 +1791,24 @@ export default function App() {
                 />
               )}
 
-              {(activeTab === 'vod' || activeTab === 'series') && !vodCatalogReady && (
+              {((activeTab === 'vod' && !vodMoviesReady) || (activeTab === 'series' && !vodSeriesReady)) && (
                 <LoadingScreen
                   variant="view"
                   message={t('loader.loadingVod')}
                   errorMessage={vodCatalogLoadError ? t('loader.loadFailed') : null}
                   retryLabel={t('common.retry')}
                   continueLabel={t('common.continue')}
-                  onRetry={vodCatalogLoadError ? () => void loadVodCatalog(true) : undefined}
+                  onRetry={
+                    vodCatalogLoadError
+                      ? () => void loadVodCatalog(activeTab === 'series' ? 'series' : 'movie', true)
+                      : undefined
+                  }
                   onContinue={vodCatalogLoadError ? continueWithoutVodCatalog : undefined}
                 />
               )}
-              {activeTab === 'vod' && vodCatalogReady && (
+              {activeTab === 'vod' && vodMoviesReady && (
                 <VodBrowser
-                  vodItems={allVodItems}
+                  vodItems={vodMovies}
                   movies={vodMovies}
                   series={vodSeries}
                   playlists={playlists}
@@ -1823,9 +1824,9 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'series' && vodCatalogReady && (
+              {activeTab === 'series' && vodSeriesReady && (
                 <VodBrowser
-                  vodItems={allVodItems}
+                  vodItems={vodSeries}
                   movies={vodMovies}
                   series={vodSeries}
                   playlists={playlists}
@@ -1922,6 +1923,7 @@ export default function App() {
       {!isFullscreenPlayer && (
         <SleepTimerOverlay
           remainingSeconds={sleepTimerRemainingSec}
+          endsAt={sleepTimerEndsAt}
           onSetTimerMinutes={handleSetSleepTimer}
           onCancelTimer={handleCancelSleepTimer}
         />

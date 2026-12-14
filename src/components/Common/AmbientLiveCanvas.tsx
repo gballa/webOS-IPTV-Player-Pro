@@ -36,9 +36,9 @@ export const AmbientLiveCanvas: React.FC<AmbientLiveCanvasProps> = React.memo(({
       {},
       {
         playerEngine: settings.playerEngine,
-        bufferSizeSec: Math.min(settings.bufferSizeSec || 20, 15),
+        bufferSizeSec: Math.min(settings.bufferSizeSec || 20, 8),
         aggressiveBufferManagement: true,
-        maxRecoveryAttempts: 1,
+        maxRecoveryAttempts: 0,
         proxyTransport: settings.proxyTransport,
       }
     );

@@ -12,6 +12,14 @@ const FAVORITES_KEY = 'webos_iptv_favorites_v1';
 const RECENT_KEY = 'webos_iptv_recent_channels_v1';
 const REMINDERS_KEY = 'webos_iptv_reminders_v1';
 const CUSTOM_CATEGORY_ORDER_KEY = 'webos_iptv_custom_cat_order_v1';
+const LAST_LIVE_STATE_KEY = 'webos_iptv_last_live_state_v1';
+
+export interface PersistedLiveCategoryState {
+  selectedGroup: string;
+  focusedChannelId?: string;
+  focusedIndex: number;
+  sortBy: 'default' | 'name' | 'quality';
+}
 
 export const ACCENT_OPTIONS: AccentOption[] = [
   {
@@ -95,6 +103,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showLivePreview: true,
   showStreamClock: true,
   streamClockPosition: 'top-right',
+  streamClockStyle: 'minimal_sans',
   radioInterface: 'vinyl_studio',
   radioVisualizerActive: true,
   accentColor: 'teal',
@@ -203,9 +212,13 @@ export class StorageService {
             : baseLockedVod;
 
           const validRadioStyles = ['vinyl_studio', 'spectrum_pulse', 'analog_tuner', 'minimal_zen'];
+          const validClockStyles = ['minimal_sans', 'cinema_mono', 'editorial_serif', 'thin_oled'];
           const resolved: AppSettings = {
             ...DEFAULT_SETTINGS,
             ...parsed,
+            streamClockStyle: validClockStyles.includes(parsed.streamClockStyle)
+              ? parsed.streamClockStyle
+              : DEFAULT_SETTINGS.streamClockStyle,
             radioInterface: validRadioStyles.includes(parsed.radioInterface)
               ? parsed.radioInterface
               : DEFAULT_SETTINGS.radioInterface,
@@ -441,6 +454,40 @@ export class StorageService {
       }
     } catch {
       // ignore
+    }
+  }
+
+  static getLastLiveCategoryState(): PersistedLiveCategoryState | null {
+    try {
+      const raw = localStorage.getItem(LAST_LIVE_STATE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const selectedGroup =
+        typeof parsed.selectedGroup === 'string' && parsed.selectedGroup.trim()
+          ? parsed.selectedGroup.trim()
+          : 'ALL';
+      const sortBy =
+        parsed.sortBy === 'name' || parsed.sortBy === 'quality' ? parsed.sortBy : 'default';
+      const focusedIndex =
+        typeof parsed.focusedIndex === 'number' && Number.isFinite(parsed.focusedIndex) && parsed.focusedIndex >= 0
+          ? Math.floor(parsed.focusedIndex)
+          : 0;
+      const focusedChannelId =
+        typeof parsed.focusedChannelId === 'string' && parsed.focusedChannelId.trim()
+          ? parsed.focusedChannelId
+          : undefined;
+      return { selectedGroup, focusedChannelId, focusedIndex, sortBy };
+    } catch {
+      return null;
+    }
+  }
+
+  static saveLastLiveCategoryState(state: PersistedLiveCategoryState): void {
+    try {
+      localStorage.setItem(LAST_LIVE_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore storage quota errors
     }
   }
 }

@@ -88,6 +88,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
   const [currentDateFormatted, setCurrentDateFormatted] = useState<string>('');
   const [currentDateStr, setCurrentDateStr] = useState<string>('');
+  const [nowMinuteBucket, setNowMinuteBucket] = useState<number>(() => Math.floor(Date.now() / 60000));
   const [spotlightIndex, setSpotlightIndex] = useState<number>(0);
 
   // Modals & Popovers
@@ -102,10 +103,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   // Live real-time clock ticker (throttled to 15s since display is HH:MM, avoiding 1Hz full HomeScreen re-renders)
   useEffect(() => {
     const updateDateTime = () => {
-      const now = new Date();
-      setCurrentTimeStr(formatTime(now));
-      setCurrentDateFormatted(formatDate(now, { day: '2-digit', month: '2-digit', year: 'numeric' }));
-      setCurrentDateStr(formatDate(now, { weekday: 'long', month: 'short', day: 'numeric' }));
+      const nowDate = new Date();
+      setCurrentTimeStr(formatTime(nowDate));
+      setCurrentDateFormatted(formatDate(nowDate, { day: '2-digit', month: '2-digit', year: 'numeric' }));
+      setCurrentDateStr(formatDate(nowDate, { weekday: 'long', month: 'short', day: 'numeric' }));
+      setNowMinuteBucket(Math.floor(nowDate.getTime() / 60000));
     };
     updateDateTime();
     const timer = setInterval(updateDateTime, 15000);
@@ -131,8 +133,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     }
   }, [isRefreshing, onRefreshActivePlaylist, t, formatNumber, channels.length, showToast]);
 
-  const now = Date.now();
-
   // Exact catalog counts (never substitute fake counts when a playlist is Live-TV-only)
   const movieCount = useMemo(
     () => vodItems.filter((v) => v.type === 'movie').length,
@@ -147,14 +147,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     [playlists]
   );
 
-  // Favorite & Recent Channels (skipped in Easy layout to avoid scanning 3,000+ channels)
+  // O(1) Set lookups for Favorite & Recent Channels (skipped in Easy layout)
+  const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const recentIdSet = useMemo(() => new Set(recentIds), [recentIds]);
+
   const favoriteChannels = useMemo(
-    () => (isEasyLayout ? [] : channels.filter((c) => favoriteIds.includes(c.id))),
-    [channels, favoriteIds, isEasyLayout]
+    () => (isEasyLayout ? [] : channels.filter((c) => favoriteIdSet.has(c.id))),
+    [channels, favoriteIdSet, isEasyLayout]
   );
   const recentChannels = useMemo(
-    () => (isEasyLayout ? [] : channels.filter((c) => recentIds.includes(c.id))),
-    [channels, recentIds, isEasyLayout]
+    () => (isEasyLayout ? [] : channels.filter((c) => recentIdSet.has(c.id))),
+    [channels, recentIdSet, isEasyLayout]
   );
 
   const featuredLiveChannel = currentChannel || channels[0] || null;
@@ -177,7 +180,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     return pool.slice(0, 4);
   }, [isEasyLayout, smartChip, favoriteChannels, recentChannels, channels]);
 
-  // Precomputed O(1) program lookup map (skipped in Easy layout for zero main-thread overhead)
+  // Precomputed O(1) program lookup map (recomputes at most once per minute; skipped in Easy layout)
   const scheduleMap = useMemo(() => {
     const map = new Map<
       string,
@@ -185,6 +188,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     >();
     if (isEasyLayout) return map;
 
+    const nowMs = nowMinuteBucket * 60000;
     const progsByChannel = new Map<string, Program[]>();
     for (let i = 0; i < programs.length; i++) {
       const p = programs[i];
@@ -198,25 +202,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
     for (const [chId, chProgs] of progsByChannel.entries()) {
       const curr =
-        chProgs.find((p) => p.start <= now && p.end > now) ||
+        chProgs.find((p) => p.start <= nowMs && p.end > nowMs) ||
         chProgs[0] ||
         null;
-      const nxt = chProgs.find((p) => p.start >= now) || chProgs[1] || null;
+      const nxt = chProgs.find((p) => p.start >= nowMs) || chProgs[1] || null;
 
       let progressPercent = 45;
       let timeRemainingMin = 25;
       if (curr && curr.end > curr.start) {
         const total = curr.end - curr.start;
-        const elapsed = Math.max(0, now - curr.start);
+        const elapsed = Math.max(0, nowMs - curr.start);
         progressPercent = Math.min(100, Math.max(0, Math.round((elapsed / total) * 100)));
-        timeRemainingMin = Math.max(1, Math.round((curr.end - now) / 60000));
+        timeRemainingMin = Math.max(1, Math.round((curr.end - nowMs) / 60000));
       }
 
       map.set(chId, { current: curr, next: nxt, progressPercent, timeRemainingMin });
     }
 
     return map;
-  }, [programs, now, isEasyLayout]);
+  }, [programs, nowMinuteBucket, isEasyLayout]);
 
   const getProgramInfo = (channelId: string) => {
     return (

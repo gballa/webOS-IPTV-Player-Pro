@@ -46,11 +46,9 @@ const SAMPLE_VOD_IDS = new Set(SAMPLE_VOD.map((v) => v.id));
 
 const SmoothPosterImg: React.FC<{ src: string; className?: string }> = React.memo(
   ({ src, className = 'absolute inset-0 w-full h-full object-cover z-10' }) => {
-    const [loaded, setLoaded] = useState(false);
     const [failed, setFailed] = useState(false);
 
     useEffect(() => {
-      setLoaded(false);
       setFailed(false);
     }, [src]);
 
@@ -60,14 +58,13 @@ const SmoothPosterImg: React.FC<{ src: string; className?: string }> = React.mem
       <img
         src={src}
         alt=""
+        width={240}
+        height={360}
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
-        onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
-        className={`${className} transition-opacity duration-200 ${
-          loaded ? 'opacity-100' : 'opacity-0'
-        }`}
+        className={className}
       />
     );
   }
@@ -1106,9 +1103,15 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                 title={viewMode === 'grid' ? 'Switch to 1-Column List' : 'Switch to Poster Grid'}
               >
                 {viewMode === 'grid' ? (
-                  <List className="w-4 h-4 shrink-0" />
+                  <>
+                    <LayoutGrid className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">Grid</span>
+                  </>
                 ) : (
-                  <LayoutGrid className="w-4 h-4 shrink-0" />
+                  <>
+                    <List className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">List</span>
+                  </>
                 )}
               </button>
 
@@ -1145,7 +1148,7 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
           </div>
 
           {/* 3. Poster Grid / 1-Column List / Honest 10-Foot Empty State */}
-          <div ref={gridContainerRef} className="flex-1 overflow-hidden">
+          <div ref={gridContainerRef} className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {filteredItems.length === 0 ? (
               <div className="h-full flex items-center justify-center p-6">
                 <div className="max-w-md w-full p-8 rounded-3xl bg-[#111522] border border-white/10 text-center space-y-4 shadow-xl">
@@ -1213,7 +1216,7 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                 </div>
               </div>
             ) : (
-              <div className="flex-1 min-h-0 flex flex-col gap-3">
+              <div className="flex-1 min-h-0 h-full flex flex-col gap-3">
                 {/* Inline Cinema Stage: live preview of focused item without modal jump */}
                 {filteredItems[focusedIndex] && (() => {
                   const stageItem = filteredItems[focusedIndex];
@@ -1269,14 +1272,14 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                   );
                 })()}
 
-                <div className="flex-1 min-h-0 flex">
+                <div className="flex-1 min-h-0 w-full flex overflow-hidden">
                   {viewMode === 'list' ? (
               <VirtualList
                 items={filteredItems}
                 itemHeight={listItemHeight}
                 viewportHeight={viewportHeight}
-                overscan={3}
-                maxDomNodes={16}
+                overscan={1}
+                maxDomNodes={10}
                 getItemKey={(item) => item.id}
                 focusedIndex={activePane === 'grid' ? focusedIndex : -1}
                 renderItem={(item, idx) => {
@@ -1372,6 +1375,7 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                 columns={gridColumns}
                 rowHeight={computedRowHeight}
                 viewportHeight={viewportHeight}
+                overscanRows={0}
                 focusedIndex={activePane === 'grid' ? focusedIndex : -1}
                 getItemKey={(item) => item.id}
                 renderItem={(item, idx, isFocused) => {

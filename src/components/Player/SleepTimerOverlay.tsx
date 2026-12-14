@@ -1,20 +1,41 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Moon, X, Plus, AlertCircle } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 
 interface SleepTimerOverlayProps {
   remainingSeconds: number | null; // null if sleep timer disabled
+  endsAt?: number | null; // optional epoch ms for self-contained 1Hz local tick without root re-renders
   onSetTimerMinutes: (minutes: number) => void;
   onCancelTimer: () => void;
 }
 
-export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
-  remainingSeconds,
+export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = React.memo(({
+  remainingSeconds: remainingSecondsProp,
+  endsAt,
   onSetTimerMinutes,
   onCancelTimer,
 }) => {
   const { t, formatNumber } = useTranslation();
   const [isOpenMenu, setIsOpenMenu] = useState(false);
+  const [localRemainingSec, setLocalRemainingSec] = useState<number | null>(() =>
+    endsAt ? Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)) : remainingSecondsProp
+  );
+
+  useEffect(() => {
+    if (!endsAt) {
+      setLocalRemainingSec(remainingSecondsProp);
+      return;
+    }
+    const update = () => {
+      const rem = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+      setLocalRemainingSec(rem > 0 ? rem : null);
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [endsAt, remainingSecondsProp]);
+
+  const remainingSeconds = endsAt ? localRemainingSec : remainingSecondsProp;
 
   if (remainingSeconds === null || remainingSeconds <= 0) {
     return null;
@@ -39,7 +60,7 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
       <div className="fixed top-7 left-8 z-40 pointer-events-auto">
         <button
           onClick={() => setIsOpenMenu(true)}
-          className={`tv-focusable flex items-center space-x-2 px-3.5 py-2 rounded-full border shadow-xl transition-all cursor-pointer ${
+          className={`tv-focusable flex items-center space-x-2 px-3.5 py-2 rounded-full border shadow-xl transition-colors cursor-pointer ${
             isWarning
               ? 'bg-amber-950/90 border-amber-400 text-amber-200 animate-pulse'
               : 'bg-[var(--tv-bg-elevated)] border-[var(--tv-border)] text-[var(--tv-text-primary)] hover:border-[var(--tv-border-hover)]'
@@ -171,4 +192,4 @@ export const SleepTimerOverlay: React.FC<SleepTimerOverlayProps> = ({
       )}
     </>
   );
-};
+});

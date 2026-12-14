@@ -196,6 +196,7 @@ export interface AccentOption {
 }
 
 export type StreamClockPosition = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+export type StreamClockStyle = 'minimal_sans' | 'cinema_mono' | 'editorial_serif' | 'thin_oled';
 
 export interface AppSettings {
   theme: AppTheme; // 'dark' (default), 'oled', 'soft_dark', 'light'
@@ -223,6 +224,7 @@ export interface AppSettings {
   showLivePreview: boolean;
   showStreamClock?: boolean;
   streamClockPosition?: StreamClockPosition;
+  streamClockStyle?: StreamClockStyle;
   radioInterface?: RadioInterfaceStyle;
   radioVisualizerActive?: boolean;
   // Smart DNS & Network Resolver Settings

@@ -2611,6 +2611,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         );
                       })}
                     </div>
+
+                    <div className="pt-2 space-y-2.5">
+                      <div className="text-xs sm:text-sm font-bold text-zinc-300 uppercase tracking-wider">
+                        Clock Style &amp; Font
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {(
+                          [
+                            {
+                              id: 'minimal_sans',
+                              label: 'Clean Floating',
+                              previewClass: 'font-sans font-bold tracking-tight',
+                            },
+                            {
+                              id: 'cinema_mono',
+                              label: 'Broadcast Mono',
+                              previewClass: 'font-mono font-extrabold tracking-widest bg-black/35 px-2 py-0.5 rounded',
+                            },
+                            {
+                              id: 'editorial_serif',
+                              label: 'Classic Serif',
+                              previewClass: 'font-serif font-semibold tracking-normal',
+                            },
+                            {
+                              id: 'thin_oled',
+                              label: 'OLED Thin',
+                              previewClass: 'font-sans font-light tracking-[0.14em]',
+                            },
+                          ] as const
+                        ).map((styleOpt) => {
+                          const active = (settings.streamClockStyle || 'minimal_sans') === styleOpt.id;
+                          return (
+                            <button
+                              key={styleOpt.id}
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...settings, streamClockStyle: styleOpt.id };
+                                onUpdateSettings(updated);
+                                StorageService.saveSettings(updated);
+                              }}
+                              className={`tv-focusable px-3.5 py-3 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[var(--tv-accent)] border-white text-black shadow-md'
+                                  : 'bg-[#1b2030] border-white/10 text-zinc-200 hover:bg-white/15'
+                              }`}
+                            >
+                              <span
+                                className={`text-lg leading-none tabular-nums ${styleOpt.previewClass} ${
+                                  active && styleOpt.id === 'cinema_mono' ? 'bg-black/20 text-black' : ''
+                                }`}
+                              >
+                                21:45
+                              </span>
+                              <span className={`text-xs font-bold ${active ? 'text-black' : 'text-zinc-400'}`}>
+                                {styleOpt.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
