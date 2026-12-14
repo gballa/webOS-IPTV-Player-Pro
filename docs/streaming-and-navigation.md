@@ -14,50 +14,51 @@
 | :--- | :--- | :--- | :--- |
 | **`native`** *(Default)* | Direct `video.src = url` | Default setting in `StorageService.DEFAULT_SETTINGS`; assigns `video.src` directly for zero-reset fast zapping | Hardware decoding on webOS; HDR10 / Dolby Vision / HLG / Dolby Atmos eARC passthrough. Strictly enforces `video.playbackRate = 1.0`. |
 | **`auto`** | Heuristic URL probe | Selects `shaka` if URL contains `.mpd` or `/dash/`; selects `mpegts` if `.ts` or `mpegts` without `.m3u8`; otherwise `native` | Balances hardware native decoding with automatic MSE fallback for DASH and raw HTTP-TS. |
-| **`hls`** | `hls.js` (`^1.7.3`) MSE | Lazy-loaded on demand (`import('hls.js')`), falls back to `native` if MSE is unsupported | Web worker enabled, `capLevelToPlayerSize: true`, bounded fragment timeout (`8s–20s`), `maxBufferSize` capped (`20 MB` aggressive, up to `48 MB` standard). |
-| **`mpegts`** | `mpegts.js` (`^1.8.2`) | Lazy-loaded for raw HTTP MPEG-TS streams | Supports `liveBufferLatencyChasing` and `maxLiveSyncPlaybackRate: 1.15` when aggressive buffer management is enabled. |
+| **`hls`** | `hls.js` (`^1.7.3`) MSE | Lazy-loaded on demand (`import('hls.js')`), falls back to `native` if MSE is unsupported | Web worker enabled, `capLevelToPlayerSize: false`, `lowLatencyMode: false`, lean webOS MSE bounds (`computeWebOsHlsBufferConfig`: `liveBackBufferLength: 0`, `backBufferLength: 6`, `maxBufferLength: 8–30s`, `maxMaxBufferLength: 16–45s`, `maxBufferSize: 30 MB`) to avoid 5s Blink GC stalls. |
+| **`mpegts`** | `mpegts.js` (`^1.8.2`) | Lazy-loaded for raw HTTP MPEG-TS streams | `enableWorker: true`, fast-zap `stashInitialSize: 128 KB`, lean backward cleanup (`8s` max / `4s` min), smooth `1.0x` playback without latency chasing. |
 | **`shaka`** | `shaka-player` (`^5.2.12`) | Lazy-loaded for MPEG-DASH (`.mpd`) and adaptive/EME streams | Dynamically configured `bufferingGoal`, `rebufferingGoal`, and `bufferBehind`. |
 
 ### Player Overlays & Diagnostics (`src/components/Player/`)
 
-- [VideoPlayer.tsx](../src/components/Player/VideoPlayer.tsx): Coordinates `PlaybackEngine`, OSD auto-hide timers, channel dial buffer, D-pad channel stepping, and modal priority on `BACK`.
-- [OSD.tsx](../src/components/Player/OSD.tsx): 10-foot top/bottom bar displaying channel number, logo, favorite status, current/next EPG program progress, and playback/DVR controls.
+- [VideoPlayer.tsx](../src/components/Player/VideoPlayer.tsx): Coordinates `PlaybackEngine`, OSD auto-hide timers, channel dial buffer, D-pad channel stepping, pure digital corner clock (`streamClockStyle`), and modal priority on `BACK`. Gates `setMetrics` behind `isMetricsVisibleRef` (`isOsdVisible || isInfoModalOpen`) for **0Hz React re-renders** during uninterrupted fullscreen playback.
+- [OSD.tsx](../src/components/Player/OSD.tsx): 10-foot top/bottom bar displaying channel number, logo, favorite status, current EPG progress, **Up Next** Live Peek pill, and playback/DVR controls. Returns `null` when hidden (`!isVisible`) so zero overlay nodes sit over the hardware video plane.
+- [MultiViewPlayer.tsx](../src/components/Player/MultiViewPlayer.tsx): 2-channel Picture-by-Picture split-screen (`LEFT`/`RIGHT` audio focus, `UP`/`DOWN` zap, `ENTER` promote to fullscreen). On consumer LG webOS TVs (`isWebOsTvRuntime()`), guards the single hardware video decoder by decoding the focused pane in hardware with instant swap while preserving dual simultaneous `<video>` on desktop browsers.
 - [StreamInfoModal.tsx](../src/components/Player/StreamInfoModal.tsx): Real-time diagnostics (`Engine`, `Resolution @ FPS`, `HDR`, `Video Codec`, `Audio Pipeline`, bitrate, dropped frames, buffer seconds).
 - [AudioSubtitleSelector.tsx](../src/components/Player/AudioSubtitleSelector.tsx): Slide-over selector for multi-audio and subtitle tracks.
 - [ChannelQuickPicker.tsx](../src/components/Player/ChannelQuickPicker.tsx): Virtualized slide-over channel list (`VirtualList`) for zapping without leaving playback, preserving Xtream/custom category order and hiding locked 18+ channels while locked.
 - [RadioStageView.tsx](../src/components/Player/RadioStageView.tsx): 4-layout audio-only stage (`isRadioStreamChannel`) with persisted `radioInterface` selection.
-- [NumberOverlay.tsx](../src/components/Player/NumberOverlay.tsx) & [SleepTimerOverlay.tsx](../src/components/Player/SleepTimerOverlay.tsx): Numeric channel-dial HUD and countdown sleep timer (with final-60-second Stay Awake / Cancel alert).
+- [NumberOverlay.tsx](../src/components/Player/NumberOverlay.tsx) & [SleepTimerOverlay.tsx](../src/components/Player/SleepTimerOverlay.tsx): Numeric channel-dial HUD and self-contained local-tick countdown sleep timer (`endsAt` timestamp so root `App.tsx` has 0Hz re-renders while active, with final-60-second Stay Awake / Cancel alert).
 
 ---
 
 ## 2. Stall Watchdog & 3-Attempt Auto-Recovery
 
-Before starting playback, `PlaybackEngine.loadStream()` validates that the URL protocol is `http:`, `https:`, or `blob:`, runs `DnsService.resolveStreamUrl(url)`, clears prior timers, and starts both `startWatchdog()` (`1000 ms` interval) and `startMetricsMonitor()`.
+Before starting playback, `PlaybackEngine.loadStream()` validates that the URL protocol is `http:`, `https:`, or `blob:`, runs `DnsService.resolveStreamUrl(url)`, clears prior timers, starts `startWatchdog()` (`1000 ms` interval), and starts `startMetricsMonitor()` only when `onMetricsUpdate` is registered (skipping unused 1Hz polling on preview/ambient players).
 
 ```mermaid
 flowchart TD
-  POLL["Watchdog Poll Every 1000 ms (unpaused, not ended)"] --> CHECK{"Playhead Delta < 0.05s?"}
-  CHECK -- "No" --> RESET["Reset stallCount = 0"]
+  POLL["Watchdog Poll Every 1000 ms (unpaused, not ended, playbackRate=1.0)"] --> CHECK{"Playhead Frozen?"}
+  CHECK -- "No" --> RESET["Reset stallCount = 0; clear recoveryAttempts after 10 healthy ticks"]
   CHECK -- "Yes" --> INC["Increment stallCount"]
-  INC --> TRIG{"stallCount >= 3 (~3s frozen)?"}
+  INC --> TRIG{"Initial >= 18s OR Playing >= 8s?"}
   TRIG -- "No" --> POLL
-  TRIG -- "Yes" --> STEP1["Attempt 1: Soft Nudge (currentTime += 0.5s, play)"]
+  TRIG -- "Yes" --> STEP1["Attempt 1: Soft Nudge (if >= 1.5s buffered ahead, play)"]
   STEP1 --> RECOVER1{"Stream Resumes?"}
   RECOVER1 -- "Yes" --> RESET
-  RECOVER1 -- "No (next trigger)" --> STEP2["Attempt 2: DnsService.getBypassStreamUrl(url, 1) + Engine Hot-Swap (Native <-> hls)"]
+  RECOVER1 -- "No (next trigger)" --> STEP2["Attempt 2: DnsService.getBypassStreamUrl(url, 1) + Engine Hot-Swap"]
   STEP2 --> RECOVER2{"Stream Resumes?"}
   RECOVER2 -- "Yes" --> RESET
   RECOVER2 -- "No (next trigger)" --> STEP3["Attempt 3: DnsService.getBypassStreamUrl(url, 2) Direct IPv4 Bypass + Hard Reload"]
   STEP3 --> RECOVER3{"Attempts > maxRecoveryAttempts (default 3)?"}
-  RECOVER3 -- "Yes" --> FAIL["handleWatchdogFailure(): Emit error, wait 3500 ms -> onRequestNextChannel()"]
+  RECOVER3 -- "Yes" --> FAIL["handleWatchdogFailure(): teardownActiveMedia() + surface error overlay (manual Retry / Backup)"]
 ```
 
-### Live-Edge Buffer Management (`PlaybackEngine.ts`)
+> **Memory & Stability Protection:** Stream failures never trigger automatic background full-playlist reloads or runaway 3.5s channel auto-advancing; `handleWatchdogFailure()` immediately tears down failed decoders/MSE buffers to prevent LG webOS OOM restarts and leaves manual **Retry**, **Backup**, and **Refresh Portal** controls on screen.
 
-When `aggressiveBufferManagement` is enabled (`true` by default; `bufferSizeSec` default `20`):
+### Smooth 1.0x Buffer Management (`PlaybackEngine.ts`)
 
-- **`Native HTML5`**: If `liveEdge - currentTime > max(targetLag * 2.5, 6)`, seeks directly to `liveEdge - targetLag` (`targetLag` clamped to `2s–30s`) and **never** sets `playbackRate !== 1.0`, protecting webOS hardware decoders.
-- **MSE Engines (`hls.js`, `mpegts.js`)**: Seeks directly if lag exceeds `25 s`, or applies `playbackRate = 1.05` when `lag > max(targetLag * 2.5, 6)`, restoring `1.0` once caught up.
+- All engines strictly maintain `video.playbackRate = 1.0` so live buffers never drain or cause A/V stutter on LG webOS hardware decoders.
+- `hls.js` purges live back-buffers immediately (`liveBackBufferLength: 0`, `backBufferLength: 6`) and caps `maxBufferSize` at `30 MB` (`computeWebOsHlsBufferConfig`), while `mpegts.js` uses `stashInitialSize: 128 KB` and `8s / 4s` backward cleanup.
 
 ---
 
@@ -97,15 +98,14 @@ Supported presets: `cloudflare` (`1.1.1.1` / `1.0.0.1`), `google` (`8.8.8.8` / `
 
 ## 4. HTTP Endpoints (`server.ts` & `bundled-service/service.js`)
 
-The Express server ([server.ts](../server.ts), default `PORT=3000`) powers local dev/preview and optional Gemini AI chat, while the zero-dependency webOS background service ([service.js](../bundled-service/service.js), default `PORT=8080`, `com.theiptvplayerpro.app.service`) runs natively on the TV and persists state in `/tmp/webos_iptv_credentials.json`, `/tmp/uploaded_playlist.m3u`, and `/tmp/webos_iptv_dns.json`.
+The Express server ([server.ts](../server.ts), default `PORT=3000`) powers local dev/preview, while the zero-dependency webOS background service ([service.js](../bundled-service/service.js), default `PORT=8080`, `com.theiptvplayerpro.app.service`, with `keepAliveTimeout = 30000` and `socket.setNoDelay(true)`) runs natively on the TV and persists DNS config in `/tmp/webos_iptv_dns.json`.
 
 | Endpoint | Server(s) | Purpose |
 | :--- | :--- | :--- |
-| `POST /api/chat` | `server.ts` | Gemini multi-turn AI chat (`@google/genai`, `GEMINI_API_KEY`; models `gemini-3.5-flash` [default], `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`; roles `concierge`, `tech`, `sports`). |
 | `GET /api/m3u-proxy` | `server.ts` | Streaming CORS proxy for remote M3U/XMLTV URLs (`http`/`https`, `35 s` abort timeout, Smart-TV User-Agent). |
 | `POST /api/dns/config` | `server.ts`, `service.js` | Configures Node `dns.setServers([...])` with validated IPv4 addresses (persisted to `/tmp/webos_iptv_dns.json` in `service.js`). |
 | `GET /api/dns/resolve` | `server.ts`, `service.js` | Resolves `hostname` A records (optional `server` IPv4 override; `4.4.4.4` pairs with `8.8.4.4`), returning `{ success, hostname, ips, server, latencyMs, ttl }`. |
-| `GET /api/dns/proxy`, `/api/dns/proxy/:virtualFile` | `server.ts`, `service.js` | Unified stream & manifest proxy (`proxyCore.js`): SSRF private-IP guard, custom `User-Agent`/`Referer`/`Origin`/`Cookie`/`X-Forwarded-For`, `%20` signature-safe space sanitization, inline `4 KB` `#EXTM3U`/DASH/TS sniffing on `.js`/`.php` wrappers, and compact `?sid=` segment rewriting. See [JSON Portals & Stream Proxy](json-portal-and-proxy-architecture.md). |
+| `GET /api/dns/proxy`, `/api/dns/proxy/:virtualFile` | `server.ts`, `service.js` | Unified stream & manifest proxy (`proxyCore.js`): pooled HTTP/HTTPS Keep-Alive agents, 512-entry SSRF-validated LRU DNS cache, `TCP_NODELAY`, zero-copy binary fast-path for confirmed video/audio segments, custom headers, `%20` space sanitization, inline `4 KB` `#EXTM3U`/DASH/TS sniffing on `.js`/`.php` wrappers, and compact `?sid=` segment rewriting. See [JSON Portals & Stream Proxy](json-portal-and-proxy-architecture.md). |
 | `POST /api/dns/proxy-session`, `GET /api/dns/proxy-last-status` | `server.ts`, `service.js` | Registers 12-hex `sid` header/transport contexts and exposes in-memory sniff/offline diagnostics (`SINJALIMUNGON.ts`) without extra upstream requests. |
 | `POST /api/json-portal/bootstrap` | `server.ts`, `service.js` | Executes Stage 1 authenticated JSON portal (`config.php`) bootstrap requests with custom headers, SSRF checks, and bounded streaming decompression. |
 | `GET /api/dns/status` | `service.js` | Returns active DNS configuration and OS `dns.getServers()`. |
@@ -128,7 +128,7 @@ The Express server ([server.ts](../server.ts), default `PORT=3000`) powers local
 
 - **O(1) Visual Focus Tracking & Held-Key Coalescing**: `applyVisualFocus()` toggles `.is-focused` only on the previous and next element (zero `querySelectorAll` sweeps), `focusWinner()` batches DOM geometry reads before mutating classes/focus to prevent Chromium 53 layout thrashing, and held directional key-repeats are coalesced at `50 ms` while single taps and direction switches execute at `0 ms`.
 - **EPG & Logo Performance**: [EpgGuide.tsx](../src/components/Epg/EpgGuide.tsx) pre-indexes genuine programs by `channelId` in `O(P)` (`buildProgramsByChannelMap`), strictly rejecting synthetic `prog-gen-*` / `Block #N` entries (`isGenuineGuideProgram`), while [ChannelLogo.tsx](../src/components/Common/ChannelLogo.tsx) maintains a bounded `2,000`-entry LRU failed-URL cache to avoid repeat dead-URL lookups.
-- **Pane-Aware Navigation**: Supports `[data-tv-pane="sidebar"]` and `[data-tv-pane="content"]`, jumping between panes cleanly when hitting list boundaries and honoring `[data-tv-primary-focus="true"]` and `[data-tv-active="true"]`.
+- **Pane-Aware Navigation**: Supports `[data-tv-pane="rail"]` (`SpatialRail`), `[data-tv-pane="sidebar"]` (e.g. Settings sidebar), and `[data-tv-pane="content"]`, routing `content` ← `LEFT` → `sidebar` ← `LEFT` → `rail` and `rail` → `RIGHT` → `sidebar` / `content` cleanly while keeping `UP`/`DOWN` contained within each pane and honoring `[data-tv-primary-focus="true"]` and `[data-tv-active="true"]`.
 - **Modal Focus Scoping**: Automatically traps D-pad movement inside the topmost `[role="dialog"], [data-tv-modal="true"], .tv-modal-container` overlay.
 - **Simulated Remote Events**: `emitSimulated()` dispatches synthetic `RemoteEvent` actions for [RemoteSimModal.tsx](../src/components/Navigation/RemoteSimModal.tsx).
 

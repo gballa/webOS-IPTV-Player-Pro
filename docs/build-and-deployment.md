@@ -62,7 +62,7 @@ Every generated `.css` asset passes through `processCssForWebos()` in [vite.conf
 | **`npm run dev`** | `tsx server.ts` | Starts Express + Vite middleware dev server on `http://0.0.0.0:3000`. |
 | **`npm start`** | `node server.ts` | Runs `server.ts` directly (set `NODE_ENV=production` to serve `dist/`). |
 | **`npm run lint`** | `tsc --noEmit` | Type-checks all TypeScript sources and i18n `TranslationDictionary` parity. |
-| **`npm test`** | `node --import tsx --test tests/*.test.ts` | Runs all 5 automated test suites (companion, proxy, parental lock, performance, VOD/Xtream). |
+| **`npm test`** | `node --import tsx --test tests/*.test.ts` | Runs all 5 automated test suites (32 tests: companion, proxy, parental lock, performance, VOD/Xtream). |
 | **`npm run build`** | `vite build` | Produces `dist/` with Chromium 53 legacy JS and downgraded CSS. |
 | **`npm run package:ipk`** | `node package-ipk.mjs` | Packages `dist/`, icons, `appinfo.json`, and `bundled-service/` into an `.ipk`. |
 | **`npm run preview`** | `vite preview` | Previews the built `dist/` bundle locally. |
@@ -72,7 +72,7 @@ Every generated `.css` asset passes through `processCssForWebos()` in [vite.conf
 
 1. **`npx tsc --noEmit`**: Verifies zero TypeScript or i18n key errors.
 2. **`npm run build`**: Builds `dist/` via Vite + `webosFileProtocolPlugin`.
-3. **`node generate-icons.mjs`** ([generate-icons.mjs](../generate-icons.mjs)): Validates `assets/icon.png` (`80x80`), `assets/largeIcon.png` (`130x130`), and `assets/icon-512.png` (`512x512`) and copies them into `public/assets/` and `public/`.
+3. **`node generate-icons.mjs`** ([generate-icons.mjs](../generate-icons.mjs)): Validates `assets/icon.png` (`80x80`), `assets/largeIcon.png` (`130x130`), and `assets/icon-512.png` (`512x512`) and copies them into `public/assets/` (avoiding duplicate copies in `public/` root to keep the `.ipk` lean at `~1.6 MB`).
 4. **`node package-ipk.mjs`** ([package-ipk.mjs](../package-ipk.mjs)): Copies `appinfo.json` and the three icon PNGs into `dist/`, then builds `com.theiptvplayerpro.app_1.0.0_all.ipk`:
    - If **`ares-package`** is installed on `PATH`, runs `ares-package dist bundled-service -o .`.
    - Otherwise, falls back to a native **Debian AR (`!<arch>\n`)** packager creating `debian-binary` (`2.0\n`), `control.tar.gz`, and `data.tar.gz` via GNU tar (`--format=gnu --mtime='@<epoch>' --owner=0 --group=0`) mapping:
@@ -81,7 +81,7 @@ Every generated `.css` asset passes through `processCssForWebos()` in [vite.conf
 
 ### Manifests & Bundled Service
 
-- **`appinfo.json` / `public/appinfo.json`**: `id: "com.theiptvplayerpro.app"`, `version: "1.0.0"`, `type: "web"`, `main: "index.html"`, `title: "The IPTV Player PRO"`, `resolution: "1920x1080"`, `disableBackHistoryAPI: true`, `supportGpu: true`, `allowAudioPassthrough: true`, `requiredACG: []`.
+- **`appinfo.json`**: `id: "com.theiptvplayerpro.app"`, `version: "1.0.0"`, `type: "web"`, `main: "index.html"`, `title: "The IPTV Player PRO"`, `resolution: "1920x1080"`, `disableBackHistoryAPI: true`, `supportGpu: true`, `allowAudioPassthrough: true`, `requiredACG: []`.
 - **`bundled-service/services.json`**: Registers `com.theiptvplayerpro.app.service` running `service.js` (`engine: "node"`, zero npm dependencies, listening on `0.0.0.0:8080`).
 
 ---

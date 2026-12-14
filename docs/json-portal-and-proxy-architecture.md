@@ -35,6 +35,7 @@ Standard Smart TV browser APIs (`<video>`, `fetch`, `XMLHttpRequest`, and MSE li
 | **Stage 3** | Scoped Redirect Policy | `scopeHeadersForTarget()` | `same_origin_sensitive` (default), `preserve_all`, `origin_only` | Session cookies leaked to third-party ad/CDN domains | **Redirect Header & Cookie Policy** selector |
 | **Stage 3** | SSRF Loopback & Private-LAN Guard | `isPrivateOrLoopbackIp()` | Blocks `127.0.0.0/8`, RFC1918, `169.254.0.0/16`, `::1`, `fc00::/7` | Malicious manifest probes home router / TV services | **Allow Private LAN Targets** (default `OFF`) |
 | **Stage 3** | Offline Placeholder Detection | `inspectHlsOfflineStatus()` | `SINJALIMUNGON.ts, offline.ts` → `HTTP 503` + `X-Stream-Offline` | Misleading decoder error loops & unwanted channel skipping | **Offline Stream Placeholder Filenames** |
+| **Stage 3** | Zero-Latency Transport Pooling & DNS Cache | `proxyCore.js` + `service.js` | Pooled Keep-Alive agents (`maxCachedSessions: 32`), `TCP_NODELAY`, 512-entry LRU DNS cache (3 min TTL), zero-copy binary fast-path | +150–400 ms TCP/TLS + DNS stall on every 2–6s `.ts` segment | Automatic (always enabled) |
 
 ---
 
@@ -56,6 +57,13 @@ Many IPTV portals sign URLs with single-use tokens (`&signature=...` or `Cookie:
 1. `PlaybackEngine` assigns `/api/dns/proxy/stream.m3u8?sid=<12hex>&ctx=<b64url>&url=<encoded>` **directly** to `Native HTML5` (`video.src`, keeping `playbackRate === 1.0`).
 2. `proxyCore.js` peeks the first `4 KB` on that single upstream connection, rewrites disguised `.js`/`.php` `#EXTM3U` manifests (including recursive child wrappers and `#EXT-X-KEY` URIs) using compact `?sid=<12hex>` links, and returns `Content-Type: application/vnd.apple.mpegurl` so webOS hardware GStreamer decodes HEVC/HDR/Dolby Atmos directly.
 3. Only if `<video>` fires an error does `PlaybackEngine` read `GET /api/dns/proxy-last-status?sid=<12hex>` from local proxy RAM (`0` extra upstream hits) to display the **Channel Signal Offline** banner (`SINJALIMUNGON.ts`) or cascade directly to `mpegts.js` / `Shaka Player`. Upstream connection errors and transient upstream resets in `proxyCore.js` are retried and surfaced cleanly with structured proxy diagnostics.
+
+### 3.4 Zero-Latency Segment Streaming (`Keep-Alive`, `TCP_NODELAY`, DNS Cache & Zero-Copy Fast-Path)
+To eliminate per-segment stalls on LG TV Wi-Fi:
+- **Pooled Keep-Alive Agents**: `proxyCore.js` reuses shared `httpKeepAliveAgent`, `httpsStrictAgent`, and `httpsPermissiveAgent` pools (`keepAlive: true`, `maxSockets: 16`, `maxFreeSockets: 6`, `maxCachedSessions: 32`) so subsequent `.ts` chunks skip TCP 3-way and TLS handshakes.
+- **Zero Nagle Delay**: Both `service.js` (`server.keepAliveTimeout = 30000`, `server.on('connection')`) and `proxyCore.js` call `socket.setNoDelay(true)` on loopback (`127.0.0.1:8080`) and upstream sockets.
+- **SSRF-Validated DNS Cache**: `resolveAndValidateTarget()` caches validated IPv4/IPv6 resolutions in a 512-entry LRU map (3-minute TTL, scoped by `allowPrivateLan`) for 0 ms repeat-segment DNS lookups.
+- **Zero-Copy Binary Fast-Path**: Confirmed binary media responses (`video/mp2t`, `video/mp4`, `video/iso.segment`, and non-M3U `audio/` without gzip/deflate when `demuxSniffMode !== 'force_hls'`) bypass the `4 KB` peek buffer and pipe directly to `res`.
 
 ---
 

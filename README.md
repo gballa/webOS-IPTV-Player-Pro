@@ -24,9 +24,9 @@
 
 - **First-Run Onboarding, Single-Column Forms & In-Place Playlist Editing** — Instant inline `#boot-splash` into `PlaylistOnboardingScreen` and `SettingsView`, featuring D-pad-friendly single-column `<SettingRowInput />` forms (`1 → 2 → 3 → Submit`), full in-place **Edit / Reload / Delete** for Xtream Codes, M3U URLs, Authenticated JSON Portals (`config.php` + custom headers), and local `.m3u/.m3u8` files, plus zero-remote **Mobile QR Companion** setup & phone-side playlist editing.
 - **Zero-Remote Mobile QR Setup (`Web` + `LG webOS`)** — Scan the on-screen QR code (`http://<lan-ip>:<port>/companion?pin=XXXX`) with your smartphone camera on the same Wi-Fi to paste URLs, enter Xtream/JSON Portal credentials, upload `.m3u` files, or edit existing TV playlists from your phone keyboard — automatically syncing to the TV with live round-trip status.
-- **10-Foot Living-Room UI & Cinema Player** — Ships in `easy` (5-card Smarters-style launcher) and redesigned `classic` home modes (with `TopNavBar` shown on secondary tabs `vod`, `series`, `settings`, `epg`), 4-column Live TV browser, 4-layout **Radio Stage** (`RadioStageView`), clutter-free zero-blur gradient player HUD, non-blocking `TvToast` notifications, fluid TV font scaling (`85%`–`150%`), 4 themes, 8 accents, 2 densities, and zero `backdrop-blur` compositing for smooth 60fps performance on webOS 4+ / Chromium 53 GPUs.
+- **10-Foot Living-Room UI & Live-First Spatial Canvas** — Ships in `easy` (5-card Smarters-style launcher) and redesigned `classic` home modes with an auto-collapsing left **Spatial Rail** (`SpatialRail`), muted **Ambient Live Canvas** (`AmbientLiveCanvas`), **2-Channel Multi-View** (`MultiViewPlayer`), Live-First Hero Overlay with Zero-Typing Smart Filter Chips, memoized Live TV browser with last-category persistence, **Inline Cinema Stage** in Movies/Series (`Grid` & `List`), 4-layout **Radio Stage**, pure digital **Stream Corner Clock** (4 font styles), unmount-on-hide cinema OSD with **Up Next** Live Peek, fluid TV font scaling (`85%`–`150%`), 4 themes, 8 accents, 2 densities, and zero `backdrop-blur` compositing for smooth 60fps performance on webOS 4+ / Chromium 53 GPUs.
 - **10-Language Localization** — Full UI coverage across `en`, `sq`, `el`, `pl`, `es`, `fr`, `da`, `fi`, `de`, and `cs` (`815` compile-time-verified keys per locale), lazy language chunk loading, and automatic webOS/browser locale detection.
-- **4-Engine Playback, Radio Stage & Auto-Recovery** — Switches seamlessly between `native` (4K/HDR/Atmos hardware `<video>`), `hls.js`, `mpegts.js`, and `shaka-player`, backed by a ~3s stall watchdog with 3-step recovery (playhead nudge → DNS proxy hot-swap → direct IPv4 bypass), auto-next fallback, and `ChunkLoadBoundary` boot/chunk recovery.
+- **4-Engine Playback, Zero-Lag Proxy & Memory Safety** — Switches seamlessly between `native` (4K/HDR/Atmos hardware `<video>`), `hls.js` (lean webOS MSE bounds: `liveBackBufferLength: 0`, `30 MB` cap), `mpegts.js` (`128 KB` stash), and `shaka-player`, backed by a pooled Keep-Alive / DNS-cached / `TCP_NODELAY` zero-copy stream proxy, 3-step stall recovery without runaway auto-advance or background playlist reloads, and `ChunkLoadBoundary` boot/chunk recovery.
 - **Smart DNS, Parental Lock & Privacy** — Built-in `DnsService` (`smart`, `local_proxy`, `ip_direct`, `custom_relay` Cloudflare Worker, DoH + Luna Bus DNS), 4 MB chunked M3U parsing (`100k+` channels under ~20 MB RAM), O(1)-indexed XMLTV EPG workers, IMDb enrichment, LAN QR companion (`:8080`), default-on `ParentalService` PIN lock (`0000`) across channels/categories/VODs, and sleep timer — with all credentials and IndexedDB caches stored strictly on-device.
 
 ---
@@ -42,8 +42,6 @@ npm install
 npm run dev    # Starts Vite + Express API on http://localhost:3000
 npm run lint   # Runs tsc --noEmit (verifies code & all 10 i18n locales)
 ```
-
-> **Optional AI Backend:** Copy `.env.example` to `.env` and set `GEMINI_API_KEY` if you want to enable `POST /api/chat` in `server.ts`.
 
 | Script | Purpose |
 | :--- | :--- |
@@ -138,22 +136,21 @@ webOS-IPTV-Player-Pro/
 ├── assets/                   # Master webOS PNG icons (80x80, 130x130, 512x512)
 ├── bundled-service/          # Zero-dependency webOS Node companion service (:8080)
 ├── docs/                     # Architecture, streaming, UI/i18n, and build guides
-├── public/                   # Static assets, logo.svg, and manifest copies
+├── public/                   # Static assets (assets/ icons, logo.svg, app-icon.svg)
 ├── src/
-│   ├── components/           # Common (ChunkLoadBoundary, TvToast, PinEntryModal), Epg, Home, LiveTv, Navigation, Onboarding, Player (RadioStageView, OSD), Settings, Vod
-│   ├── hooks/                # useSpatialNav (legacy)
+│   ├── components/           # Common (AmbientLiveCanvas, ChunkLoadBoundary, TvToast, PinEntryModal), Epg, Home, LiveTv, Navigation (SpatialRail, QuickPageSwitcher, SearchModal), Onboarding, Player (VideoPlayer, MultiViewPlayer, RadioStageView, OSD), Settings, Vod
 │   ├── i18n/                 # Context, utils, types (815 keys), 10 lazy-loaded locales
-│   ├── services/             # PlaybackEngine, RemoteController, DnsService, ParentalService, StorageService, Parsers, LAN QR
+│   ├── services/             # PlaybackEngine, RemoteController, DnsService, ParentalService, StorageService, StreamingPlaylistParser, LAN QR
 │   ├── types/                # TypeScript domain definitions
-│   └── workers/              # epg-worker.ts, playlist-worker.ts
-├── tests/                    # Automated unit & integration suites (companion, proxy, parental, EPG, performance)
+│   └── workers/              # epg-worker.ts
+├── tests/                    # Automated unit & integration suites (32 tests: companion, proxy, parental, EPG, performance, VOD)
 ├── appinfo.json              # webOS manifest (com.theiptvplayerpro.app v1.0.0)
 ├── build.sh                  # Type-check -> Vite build -> icons -> IPK (+ --install)
-├── generate-icons.mjs        # Icon validation & public/ sync
+├── generate-icons.mjs        # Icon validation & public/assets/ sync
 ├── metadata.json             # App capability metadata
 ├── package-ipk.mjs           # ares-package / Debian AR fallback IPK packager
 ├── repo.json                 # Homebrew Channel repository manifest
-├── server.ts                 # Express dev/prod server, DNS/M3U proxy & Gemini API
+├── server.ts                 # Express dev/prod server, DNS/M3U & JSON portal proxy
 └── vite.config.ts            # Chromium 53 legacy & file:// CSS/ES5 transform
 ```
 
