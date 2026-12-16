@@ -713,7 +713,7 @@ export const ChannelQuickPicker: React.FC<ChannelQuickPickerProps> = React.memo(
                                 isFocused ? 'bg-amber-300' : 'bg-emerald-400'
                               }`}
                             />
-                            <span>NOW</span>
+                            <span>{t('player.nowBadge')}</span>
                           </span>
                         ) : ch.resolution === '4K' ? (
                           <span

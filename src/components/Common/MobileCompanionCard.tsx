@@ -12,6 +12,7 @@ import {
   CompanionSessionInfo,
   LanCompanionService,
 } from '../../services/LanCompanionService';
+import { useI18n } from '../../i18n';
 
 export interface MobileCompanionCardProps {
   lanPort?: number;
@@ -21,6 +22,7 @@ export interface MobileCompanionCardProps {
 
 export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.memo(
   ({ lanPort = 8080, compact = false, liveNotice }) => {
+    const { t } = useI18n();
     const [loading, setLoading] = useState(true);
     const [session, setSession] = useState<CompanionSessionInfo | null>(() =>
       LanCompanionService.getCachedSession()
@@ -69,10 +71,10 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
             </div>
             <div className="min-w-0">
               <h4 className="text-base sm:text-lg font-black text-[var(--tv-text-primary)] truncate">
-                Phone QR Setup & Playlist Editor
+                {t('companion.title')}
               </h4>
               <p className="text-xs text-[var(--tv-text-secondary)] truncate">
-                Add new playlists or edit existing TV playlists using your phone keyboard
+                {t('companion.subtitle')}
               </p>
             </div>
           </div>
@@ -81,19 +83,19 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
             {loading ? (
               <span className="px-3.5 py-1.5 rounded-full bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] text-xs font-bold text-[var(--tv-text-secondary)] flex items-center space-x-2">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--tv-accent)]" />
-                <span>Checking Wi-Fi…</span>
+                <span>{t('companion.checkingWifi')}</span>
               </span>
             ) : isOnlineWithLanIp ? (
               <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-xs font-bold text-emerald-300 flex items-center space-x-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 <span>
-                  Online · {session?.localIp}:{session?.port}
+                  {t('companion.onlineAt', { ip: session?.localIp || '', port: session?.port || lanPort })}
                 </span>
               </span>
             ) : (
               <span className="px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-xs font-bold text-amber-300 flex items-center space-x-2">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                <span>Wi-Fi IP Not Detected</span>
+                <span>{t('companion.wifiNotDetected')}</span>
               </span>
             )}
           </div>
@@ -131,9 +133,9 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
                   type="button"
                   onClick={() => refreshSession(true)}
                   className="tv-focusable px-3 py-1.5 rounded-xl bg-[var(--tv-bg-elevated)] hover:bg-white/15 border border-[var(--tv-border)] text-xs font-bold text-[var(--tv-text-primary)] cursor-pointer"
-                  title="Generate a new 4-digit pairing PIN"
+                  title={t('companion.newPinTooltip')}
                 >
-                  New PIN
+                  {t('companion.newPin')}
                 </button>
               </div>
             </div>
@@ -145,25 +147,19 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
                   <span className="w-6 h-6 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
                     1
                   </span>
-                  <span>
-                    Connect your phone to the <strong className="text-[var(--tv-text-primary)]">same Wi-Fi</strong> as this TV.
-                  </span>
+                  <span>{t('companion.step1')}</span>
                 </div>
                 <div className="flex items-start space-x-3">
                   <span className="w-6 h-6 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
                     2
                   </span>
-                  <span>
-                    Scan the <strong className="text-[var(--tv-text-primary)]">QR code</strong> with your phone camera to pair automatically.
-                  </span>
+                  <span>{t('companion.step2')}</span>
                 </div>
                 <div className="flex items-start space-x-3">
                   <span className="w-6 h-6 rounded-full bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
                     3
                   </span>
-                  <span>
-                    Add or edit <strong className="text-[var(--tv-text-primary)]">Xtream, M3U, or JSON Portal</strong> lists on your phone — TV syncs automatically.
-                  </span>
+                  <span>{t('companion.step3')}</span>
                 </div>
               </div>
 
@@ -171,7 +167,7 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
               <div className="p-3.5 rounded-xl bg-[var(--tv-bg-surface)] border border-[var(--tv-border)] flex items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="text-xs uppercase tracking-wider font-bold text-[var(--tv-text-muted)]">
-                    Manual browser URL (PIN {session?.pin})
+                    {t('companion.manualUrlLabel', { pin: session?.pin || '' })}
                   </div>
                   <div className="font-mono text-sm font-bold text-[var(--tv-accent)] break-all select-all mt-0.5">
                     {session?.manualUrl}
@@ -185,12 +181,12 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
                   {copied ? (
                     <>
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Copied</span>
+                      <span>{t('companion.copied')}</span>
                     </>
                   ) : (
                     <>
                       <Copy className="w-3.5 h-3.5" />
-                      <span>Copy</span>
+                      <span>{t('companion.copy')}</span>
                     </>
                   )}
                 </button>
@@ -204,15 +200,15 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
                     {liveNotice
                       ? liveNotice
                       : session && session.activePhoneCount > 0
-                      ? `Phone connected (${session.activePhoneCount}) — changes apply automatically`
-                      : 'Ready — waiting for your phone scan…'}
+                      ? t('companion.phoneConnected', { count: session.activePhoneCount })
+                      : t('companion.readyWaiting')}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => refreshSession(false)}
                   className="tv-focusable p-1.5 rounded-lg hover:bg-white/10 text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] shrink-0 cursor-pointer"
-                  title="Refresh connection status"
+                  title={t('companion.refreshStatus')}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
@@ -223,11 +219,10 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
           <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1 text-xs sm:text-sm">
               <div className="font-bold text-amber-300">
-                Local Wi-Fi Companion Not Reachable Yet
+                {t('companion.notReachableTitle')}
               </div>
               <p className="text-zinc-300">
-                Make sure your TV or computer is connected to a local Wi-Fi / LAN network so your
-                phone can reach it, then tap Retry.
+                {t('companion.notReachableDesc')}
               </p>
             </div>
             <button
@@ -236,7 +231,7 @@ export const MobileCompanionCard: React.FC<MobileCompanionCardProps> = React.mem
               className="tv-focusable px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-black text-xs flex items-center space-x-2 shrink-0 cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
-              <span>Retry Connection</span>
+              <span>{t('companion.retryConnection')}</span>
             </button>
           </div>
         )}

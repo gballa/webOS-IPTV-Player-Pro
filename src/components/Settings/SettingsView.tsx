@@ -934,7 +934,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {/* Right: Edit, Reload, Delete */}
                     <div className="flex items-center space-x-2.5 shrink-0">
                       <SettingActionButton
-                        label="Edit"
+                        label={t('settings.sources.editBtn')}
                         variant={isEditingThis ? 'primary' : 'secondary'}
                         icon={Pencil}
                         dataTvPrimaryFocus={idx === 0}
@@ -1653,7 +1653,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <SettingActionButton
                             label={
                               editingPlaylist
-                                ? 'Choose New .M3U File'
+                                ? t('settings.sources.chooseNewM3u')
                                 : t('settings.sources.uploadLocalTitle')
                             }
                             variant="secondary"
@@ -1663,7 +1663,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           />
                           {editingPlaylist && (
                             <SettingActionButton
-                              label="Save Name"
+                              label={t('settings.sources.saveName')}
                               variant="primary"
                               icon={Check}
                               onClick={handleSaveFileMetadataOnly}
@@ -2562,13 +2562,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {/* Stream Corner Clock (Full-width comfortable layout) */}
             <SettingCard
-              title="Stream Corner Clock"
-              description="Display a compact live clock in the corner once player menus and status indicators hide"
+              title={t('settings.playback.clockCardTitle')}
+              description={t('settings.playback.clockCardDesc')}
             >
               <div className="space-y-4">
                 <SettingToggle
-                  title="Always Show Time While Streaming"
-                  description="Automatically appears when OSD, menus, and loading indicators are hidden"
+                  title={t('settings.playback.clockAlwaysShow')}
+                  description={t('settings.playback.clockAlwaysShowDesc')}
                   checked={settings.showStreamClock !== false}
                   onChange={(checked) => {
                     const updated = { ...settings, showStreamClock: checked };
@@ -2579,15 +2579,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {settings.showStreamClock !== false && (
                   <div className="pt-2 space-y-2.5">
                     <div className="text-xs sm:text-sm font-bold text-zinc-300 uppercase tracking-wider">
-                      Clock Corner Position
+                      {t('settings.playback.clockPositionLabel')}
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                       {(
                         [
-                          { id: 'top-right', label: 'Top Right' },
-                          { id: 'top-left', label: 'Top Left' },
-                          { id: 'bottom-right', label: 'Bottom Right' },
-                          { id: 'bottom-left', label: 'Bottom Left' },
+                          { id: 'top-right', label: t('settings.playback.clockPosTopRight') },
+                          { id: 'top-left', label: t('settings.playback.clockPosTopLeft') },
+                          { id: 'bottom-right', label: t('settings.playback.clockPosBottomRight') },
+                          { id: 'bottom-left', label: t('settings.playback.clockPosBottomLeft') },
                         ] as const
                       ).map((pos) => {
                         const active = (settings.streamClockPosition || 'top-right') === pos.id;
@@ -2614,29 +2614,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div className="pt-2 space-y-2.5">
                       <div className="text-xs sm:text-sm font-bold text-zinc-300 uppercase tracking-wider">
-                        Clock Style &amp; Font
+                        {t('settings.playback.clockStyleLabel')}
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                         {(
                           [
                             {
                               id: 'minimal_sans',
-                              label: 'Clean Floating',
+                              label: t('settings.playback.clockStyleMinimal'),
                               previewClass: 'font-sans font-bold tracking-tight',
                             },
                             {
                               id: 'cinema_mono',
-                              label: 'Broadcast Mono',
+                              label: t('settings.playback.clockStyleMono'),
                               previewClass: 'font-mono font-extrabold tracking-widest bg-black/35 px-2 py-0.5 rounded',
                             },
                             {
                               id: 'editorial_serif',
-                              label: 'Classic Serif',
+                              label: t('settings.playback.clockStyleSerif'),
                               previewClass: 'font-serif font-semibold tracking-normal',
                             },
                             {
                               id: 'thin_oled',
-                              label: 'OLED Thin',
+                              label: t('settings.playback.clockStyleThin'),
                               previewClass: 'font-sans font-light tracking-[0.14em]',
                             },
                           ] as const

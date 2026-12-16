@@ -564,7 +564,7 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
                 <div className="w-12 h-12 rounded-2xl bg-[#171c2b] border border-white/10 flex items-center justify-center text-zinc-400 mb-3.5">
                   <TvGuideIcon className="w-6 h-6" />
                 </div>
-                <h3 className="text-base sm:text-lg font-extrabold text-white">No Program Guide</h3>
+                <h3 className="text-base sm:text-lg font-extrabold text-white">{t('live.noProgramGuide')}</h3>
                 <p className="mt-1.5 text-xs sm:text-sm text-zinc-400 leading-relaxed">
                   {t('epg.noProgramDataDesc')}
                 </p>
@@ -576,7 +576,7 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
                       className="tv-focusable px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#f59e0b] to-[#fb923c] text-black font-black text-sm flex items-center justify-center space-x-2 cursor-pointer"
                     >
                       <Play className="w-4 h-4 fill-black shrink-0" />
-                      <span>Watch Live</span>
+                      <span>{t('epg.watchLive')}</span>
                     </button>
                   )}
                   {onBackToHome && (
@@ -785,7 +785,7 @@ export const EpgGuide: React.FC<EpgGuideProps> = ({
                 className="tv-focusable w-full min-h-[3.25rem] py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#f59e0b] to-[#fb923c] text-black font-black text-sm flex items-center justify-center space-x-2 cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-black shrink-0" />
-                <span className="truncate">Watch Live</span>
+                <span className="truncate">{t('epg.watchLive')}</span>
               </button>
             </div>
           </>

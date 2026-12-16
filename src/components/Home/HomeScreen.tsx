@@ -812,7 +812,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span className="px-3 py-1 rounded-full bg-red-500/20 border border-red-500/50 text-red-200 text-xs font-black flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-red-500" />
-                      <span>ON AIR NOW</span>
+                      <span>{t('home.onAirNow')}</span>
                     </span>
                     {heroCh && (
                       <span className="px-3 py-1 rounded-full bg-[var(--tv-accent-subtle)] border border-[var(--tv-accent-border)] text-[var(--tv-accent)] text-xs font-bold">
@@ -828,7 +828,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                     <p className="text-sm sm:text-base text-zinc-300 max-w-2xl line-clamp-2">
                       {heroProg?.current?.description ||
                         (heroCh
-                          ? `${heroCh.group || 'Live TV'} · Instant hardware decoding via ${settings.playerEngine.toUpperCase()}`
+                          ? t('home.hardwareDecodeVia', {
+                              group: heroCh.group || t('nav.live'),
+                              engine: settings.playerEngine.toUpperCase(),
+                            })
                           : t('home.classicLiveDesc'))}
                     </p>
                   </div>
@@ -842,8 +845,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                         />
                       </div>
                       <div className="flex justify-between text-xs text-zinc-400 font-semibold">
-                        <span>{heroProg.progressPercent}% elapsed</span>
-                        <span>{heroProg.timeRemainingMin}m remaining</span>
+                        <span>{t('home.elapsedPercent', { percent: heroProg.progressPercent })}</span>
+                        <span>{t('home.remainingMin', { min: heroProg.timeRemainingMin })}</span>
                       </div>
                     </div>
                   )}
@@ -860,7 +863,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                         className="tv-focusable px-5 py-3 rounded-xl bg-[var(--tv-accent)] text-black font-black text-sm flex items-center gap-2 shadow-lg cursor-pointer"
                       >
                         <Play className="w-4 h-4 fill-black" />
-                        <span>Expand Fullscreen (OK)</span>
+                        <span>{t('home.expandFullscreen')}</span>
                       </button>
                     )}
 
@@ -871,7 +874,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                         className="tv-focusable px-4 py-3 rounded-xl bg-[#0f172a]/90 border border-white/20 hover:border-white/40 text-white font-bold text-sm flex items-center gap-2 cursor-pointer"
                       >
                         <Columns2 className="w-4 h-4 text-emerald-400" />
-                        <span>2-Ch Multi-View</span>
+                        <span>{t('home.multiViewBtn')}</span>
                       </button>
                     )}
 
@@ -895,11 +898,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
               <div className="flex flex-wrap items-center gap-2">
                 {(
                   [
-                    { id: 'continue', label: 'Continue' },
-                    { id: 'favorites', label: `Pinned Favs (${favoriteChannels.length})` },
-                    { id: 'sports', label: 'Live Sports' },
-                    { id: 'uhd', label: '4K HDR' },
-                    { id: 'radio', label: 'Radio Stage' },
+                    { id: 'continue', label: t('home.chipContinue') },
+                    { id: 'favorites', label: t('home.chipPinnedFavs', { count: favoriteChannels.length }) },
+                    { id: 'sports', label: t('home.chipSports') },
+                    { id: 'uhd', label: t('home.chipUhd') },
+                    { id: 'radio', label: t('home.chipRadio') },
                   ] as const
                 ).map((chip) => {
                   const active = smartChip === chip.id;
@@ -978,7 +981,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-black text-white truncate">{ch.name}</div>
                           <div className="text-xs text-zinc-400 truncate">
-                            {prog?.current?.title || ch.group || 'Live Broadcast'}
+                            {prog?.current?.title || ch.group || t('home.liveBroadcast')}
                           </div>
                         </div>
                       </div>

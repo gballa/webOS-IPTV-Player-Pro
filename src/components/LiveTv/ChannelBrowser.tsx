@@ -2423,10 +2423,10 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
             >
               <Radio className="w-8 h-8 text-zinc-500 mb-2 stroke-[1.6]" />
               <span className="text-sm font-extrabold text-zinc-200 tracking-tight">
-                Stream Preview
+                {t('live.streamPreview')}
               </span>
               <span className="text-xs text-zinc-400 mt-1">
-                Select a channel to start watching
+                {t('live.selectChannelToWatch')}
               </span>
             </div>
           ) : (
@@ -2444,7 +2444,7 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 </div>
               )}
               <div className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-md bg-black/75 text-xs font-bold text-zinc-200 border border-white/12 pointer-events-none truncate max-w-[60%]">
-                Stream Preview · {previewChannel.name}
+                {t('live.streamPreview')} · {previewChannel.name}
               </div>
               {(previewStatus === 'loading' || previewStatus === 'buffering') && (
                 <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-md bg-black/80 border border-white/12 text-xs font-semibold text-zinc-200 flex items-center space-x-2 pointer-events-none">
@@ -2455,12 +2455,12 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                       borderTopColor: 'var(--tv-accent)',
                     }}
                   />
-                  <span>Connecting…</span>
+                  <span>{t('live.connecting')}</span>
                 </div>
               )}
               {(previewStatus === 'offline' || previewStatus === 'error') && (
                 <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-md bg-black/85 border border-rose-400/35 text-xs font-semibold text-rose-200 pointer-events-none">
-                  Stream unavailable
+                  {t('live.streamUnavailable')}
                 </div>
               )}
               <div
@@ -2572,10 +2572,10 @@ export const ChannelBrowser: React.FC<ChannelBrowserProps> = ({
                 <TvGuideIcon className="w-6 h-6" />
               </div>
               <div className="text-sm font-extrabold text-zinc-200">
-                No Program Guide
+                {t('live.noProgramGuide')}
               </div>
               <p className="text-xs text-zinc-400 mt-1 max-w-[22rem]">
-                Schedule listings aren’t provided for this channel. Press OK to watch live.
+                {t('live.noProgramGuideDesc')}
               </p>
             </div>
           ) : (

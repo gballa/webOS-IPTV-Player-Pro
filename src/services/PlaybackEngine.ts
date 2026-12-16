@@ -180,6 +180,8 @@ export class PlaybackEngine {
   private failureTimer: any = null;
   private transientRetryTimer: any = null;
   private lastPlayheadTime = -1;
+  private lastBufferedEnd = 0;
+  private isWatchdogBuffering = false;
   private stallCount = 0;
   private hasStartedPlaying = false;
   private healthyTicks = 0;
@@ -313,6 +315,8 @@ export class PlaybackEngine {
     }
     this.stallCount = 0;
     this.lastPlayheadTime = -1;
+    this.lastBufferedEnd = 0;
+    this.isWatchdogBuffering = false;
     this.hasStartedPlaying = false;
     this.healthyTicks = 0;
 
@@ -540,25 +544,45 @@ export class PlaybackEngine {
       this.callbacks.onTracksDiscovered?.(audioTracks, subtitleTracks);
     });
 
+    let hlsNetworkRetries = 0;
+    let hlsMediaRetries = 0;
+
     this.hls.on(HlsCtor.Events.ERROR, (_, data) => {
       if (seq !== this.loadSeq || this.isDestroyed || this.suppressMediaEvents) return;
       if (data.fatal) {
         const detail = String(data.details || '');
-        const isManifestFatal =
+        const isTerminalLoadError =
           detail === HlsCtor.ErrorDetails.MANIFEST_PARSING_ERROR ||
           detail === HlsCtor.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
           detail === HlsCtor.ErrorDetails.MANIFEST_LOAD_ERROR ||
-          detail === HlsCtor.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
-        if (isManifestFatal) {
-          this.triggerFallback(`HLS Manifest Error: ${detail}`);
+          detail === HlsCtor.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
+          detail === HlsCtor.ErrorDetails.LEVEL_LOAD_ERROR ||
+          detail === HlsCtor.ErrorDetails.LEVEL_LOAD_TIMEOUT ||
+          detail === HlsCtor.ErrorDetails.LEVEL_EMPTY_ERROR ||
+          detail === HlsCtor.ErrorDetails.AUDIO_TRACK_LOAD_ERROR ||
+          detail === HlsCtor.ErrorDetails.AUDIO_TRACK_LOAD_TIMEOUT ||
+          detail === HlsCtor.ErrorDetails.KEY_LOAD_ERROR ||
+          detail === HlsCtor.ErrorDetails.KEY_LOAD_TIMEOUT;
+        if (isTerminalLoadError) {
+          this.triggerFallback(`HLS Stream Error: ${detail}`);
           return;
         }
         switch (data.type) {
           case HlsCtor.ErrorTypes.NETWORK_ERROR:
-            this.hls?.startLoad();
+            if (!this.hasStartedPlaying || hlsNetworkRetries >= 2) {
+              this.triggerFallback(`HLS Network Error: ${detail}`);
+            } else {
+              hlsNetworkRetries++;
+              this.hls?.startLoad();
+            }
             break;
           case HlsCtor.ErrorTypes.MEDIA_ERROR:
-            this.hls?.recoverMediaError();
+            if (hlsMediaRetries >= 2) {
+              this.triggerFallback(`HLS Media Error: ${detail}`);
+            } else {
+              hlsMediaRetries++;
+              this.hls?.recoverMediaError();
+            }
             break;
           default:
             this.triggerFallback(`HLS Fatal Error: ${detail}`);
@@ -927,12 +951,27 @@ export class PlaybackEngine {
     void runCascade();
   }
 
+  private getBufferedEnd(): number {
+    if (!this.video?.buffered || this.video.buffered.length === 0) return 0;
+    try {
+      return this.video.buffered.end(this.video.buffered.length - 1);
+    } catch {
+      return 0;
+    }
+  }
+
   /**
-   * Stall Watchdog & Auto-Recovery Pipeline (smooth 1.0x playback without fighting MSE buffers)
+   * Calm-Buffering Watchdog (smooth 1.0x playback without destructive mid-stream reloads).
+   * - Surfaces a calm 'buffering' state after 2s of frozen playhead and clears it to 'playing'
+   *   as soon as frames advance again.
+   * - Respects active network buffering (`networkState === 2` or growing buffer) instead of
+   *   restarting the stream or hot-swapping engines on slow IPTV links.
    */
   private startWatchdog() {
     clearInterval(this.stallTimer);
     this.lastPlayheadTime = -1;
+    this.lastBufferedEnd = 0;
+    this.isWatchdogBuffering = false;
     this.stallCount = 0;
 
     this.stallTimer = setInterval(() => {
@@ -944,6 +983,11 @@ export class PlaybackEngine {
       }
 
       const current = this.video.currentTime;
+      const bufferedEnd = this.getBufferedEnd();
+      const isActivelyLoading =
+        this.video.networkState === 2 || bufferedEnd > this.lastBufferedEnd + 0.05;
+      this.lastBufferedEnd = bufferedEnd;
+
       if (!this.hasStartedPlaying) {
         if (this.lastPlayheadTime < 0) {
           this.lastPlayheadTime = current;
@@ -953,13 +997,19 @@ export class PlaybackEngine {
           this.hasStartedPlaying = true;
           this.stallCount = 0;
           this.lastPlayheadTime = current;
+          if (this.isWatchdogBuffering) {
+            this.isWatchdogBuffering = false;
+            this.callbacks.onStatusChange?.('playing');
+          }
           return;
         }
         this.stallCount++;
-        // Give slow IPTV origins up to 18s to finish initial segment download before recovery
+        // Stay calmly in 'loading' while bytes arrive; only gently nudge if network went idle for 18s
         if (this.stallCount >= 18) {
           this.stallCount = 0;
-          this.executeRecoveryStep();
+          if (!isActivelyLoading) {
+            this.executeGentleNudge(bufferedEnd, false);
+          }
         }
         return;
       }
@@ -967,14 +1017,22 @@ export class PlaybackEngine {
       if (this.lastPlayheadTime >= 0 && Math.abs(current - this.lastPlayheadTime) < 0.01) {
         this.stallCount++;
         this.healthyTicks = 0;
-        // Require 8s of genuinely frozen playhead before triggering recovery
+        if (this.stallCount >= 2 && !this.isWatchdogBuffering) {
+          this.isWatchdogBuffering = true;
+          this.callbacks.onStatusChange?.('buffering');
+        }
+        // Only apply a non-destructive nudge after 8s; never tear down or hot-swap engines while buffering
         if (this.stallCount >= 8) {
           this.stallCount = 0;
-          this.executeRecoveryStep();
+          this.executeGentleNudge(bufferedEnd, isActivelyLoading);
         }
       } else {
         this.stallCount = 0;
         this.healthyTicks++;
+        if (this.isWatchdogBuffering) {
+          this.isWatchdogBuffering = false;
+          this.callbacks.onStatusChange?.('playing');
+        }
         if (this.healthyTicks >= 10 && this.recoveryAttempts > 0) {
           this.recoveryAttempts = 0;
         }
@@ -983,98 +1041,27 @@ export class PlaybackEngine {
     }, 1000);
   }
 
-  private executeRecoveryStep() {
-    this.recoveryAttempts++;
-    const maxAttempts = this.options.maxRecoveryAttempts || 3;
-    const seqAtRecovery = this.loadSeq;
-    const urlAtRecovery = this.currentUrl;
-    const headersAtRecovery = this.currentStreamHeaders;
-    const audioOnlyAtRecovery = this.currentIsAudioOnly;
-
-    if (this.recoveryAttempts > maxAttempts) {
-      this.handleWatchdogFailure('Exceeded maximum watchdog recovery attempts');
-      return;
-    }
-
-    if (this.recoveryAttempts === 1) {
-      // Step 1: Safe soft restart (only nudge if >= 1.5s buffered ahead; never abort in-flight fragment XHRs)
-      this.callbacks.onAutoRecoveryAttempt?.(1, maxAttempts, 'Soft restart: nudging buffer playhead');
-      if (this.video) {
-        try {
-          let bufferedEnd = 0;
-          if (this.video.buffered && this.video.buffered.length > 0) {
-            try {
-              bufferedEnd = this.video.buffered.end(this.video.buffered.length - 1);
-            } catch {
-              bufferedEnd = 0;
-            }
-          }
-          if (bufferedEnd > this.video.currentTime + 1.5) {
-            this.video.currentTime = Math.min(bufferedEnd - 0.25, this.video.currentTime + 0.4);
-          } else if (this.video.error) {
-            this.hls?.recoverMediaError();
-          }
-          if (this.video.playbackRate !== 1.0) {
-            this.video.playbackRate = 1.0;
-          }
-          this.video.play().catch(() => {});
-        } catch {
-          // ignore
-        }
+  /**
+   * Non-destructive stall nudge: never tears down `<video>`, never resets `src`, and never
+   * hot-swaps Native HTML5 to hls.js mid-playback (which causes restarts/OOM on webOS TVs).
+   */
+  private executeGentleNudge(bufferedEnd: number, isActivelyLoading: boolean) {
+    if (!this.video || this.isDestroyed) return;
+    try {
+      if (bufferedEnd > this.video.currentTime + 1.5) {
+        this.video.currentTime = Math.min(bufferedEnd - 0.25, this.video.currentTime + 0.4);
+        this.video.play().catch(() => {});
+      } else if (this.video.error) {
+        this.hls?.recoverMediaError();
+      } else if (!isActivelyLoading) {
+        this.hls?.startLoad();
+        this.video.play().catch(() => {});
       }
-    } else if (this.recoveryAttempts === 2) {
-      // Step 2: Engine hot-swap + Anti-ISP-Block DNS Proxy bypass (never swap to unsupported Native HTML5)
-      const canNative = supportsNativeHlsPlayback(this.video);
-      const isAlreadyProxied = urlAtRecovery.includes('/api/dns/proxy');
-      const nextEngine: 'native' | 'hls' | 'mpegts' = audioOnlyAtRecovery
-        ? 'native'
-        : this.activeEngineName === 'Native HTML5'
-        ? (canNative && !isAlreadyProxied ? 'native' : 'hls')
-        : this.activeEngineName === 'hls.js'
-        ? (canNative ? 'native' : 'hls')
-        : (canNative ? 'native' : 'mpegts');
-      this.callbacks.onAutoRecoveryAttempt?.(
-        2,
-        maxAttempts,
-        `Anti-Block DNS Proxy & switching to ${nextEngine}`
-      );
-      DnsService.getBypassStreamUrl(urlAtRecovery, 1, headersAtRecovery)
-        .then((bypassUrl) => {
-          if (seqAtRecovery !== this.loadSeq || this.isDestroyed) return;
-          void this.loadStream(bypassUrl, nextEngine, headersAtRecovery, {
-            isAudioOnly: audioOnlyAtRecovery,
-            preserveRecoveryAttempts: true,
-          });
-        })
-        .catch(() => {
-          if (seqAtRecovery !== this.loadSeq || this.isDestroyed) return;
-          void this.loadStream(urlAtRecovery, nextEngine, headersAtRecovery, {
-            isAudioOnly: audioOnlyAtRecovery,
-            preserveRecoveryAttempts: true,
-          });
-        });
-    } else if (this.recoveryAttempts === 3) {
-      // Step 3: Direct Resolved IPv4 / Hard reload stream pipeline (preserving streamHeaders & seq guard)
-      this.callbacks.onAutoRecoveryAttempt?.(
-        3,
-        maxAttempts,
-        'Direct IPv4 DNS Bypass & hard reload'
-      );
-      DnsService.getBypassStreamUrl(urlAtRecovery, 2, headersAtRecovery)
-        .then((bypassUrl) => {
-          if (seqAtRecovery !== this.loadSeq || this.isDestroyed) return;
-          void this.loadStream(bypassUrl, undefined, headersAtRecovery, {
-            isAudioOnly: audioOnlyAtRecovery,
-            preserveRecoveryAttempts: true,
-          });
-        })
-        .catch(() => {
-          if (seqAtRecovery !== this.loadSeq || this.isDestroyed) return;
-          void this.loadStream(urlAtRecovery, undefined, headersAtRecovery, {
-            isAudioOnly: audioOnlyAtRecovery,
-            preserveRecoveryAttempts: true,
-          });
-        });
+      if (this.video.playbackRate !== 1.0) {
+        this.video.playbackRate = 1.0;
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -1179,11 +1166,13 @@ export class PlaybackEngine {
     this.addTrackedListener(this.video, 'playing', () => {
       if (this.isDestroyed || this.suppressMediaEvents || this.activeMediaSeq !== this.loadSeq) return;
       this.stallCount = 0;
+      this.isWatchdogBuffering = false;
       this.callbacks.onStatusChange?.('playing');
     });
 
     this.addTrackedListener(this.video, 'waiting', () => {
       if (this.isDestroyed || this.suppressMediaEvents || this.activeMediaSeq !== this.loadSeq) return;
+      this.isWatchdogBuffering = true;
       this.callbacks.onStatusChange?.('buffering');
     });
 
@@ -1243,6 +1232,8 @@ export class PlaybackEngine {
     this.suppressMediaEvents = true;
     this.activeMediaSeq = 0;
     this.hasStartedPlaying = false;
+    this.isWatchdogBuffering = false;
+    this.lastBufferedEnd = 0;
     this.healthyTicks = 0;
     clearInterval(this.stallTimer);
     clearInterval(this.metricsTimer);

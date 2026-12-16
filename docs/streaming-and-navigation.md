@@ -31,29 +31,25 @@
 
 ---
 
-## 2. Stall Watchdog & 3-Attempt Auto-Recovery
+## 2. Calm-Buffering Watchdog & Non-Destructive Recovery
 
 Before starting playback, `PlaybackEngine.loadStream()` validates that the URL protocol is `http:`, `https:`, or `blob:`, runs `DnsService.resolveStreamUrl(url)`, clears prior timers, starts `startWatchdog()` (`1000 ms` interval), and starts `startMetricsMonitor()` only when `onMetricsUpdate` is registered (skipping unused 1Hz polling on preview/ambient players).
 
 ```mermaid
 flowchart TD
   POLL["Watchdog Poll Every 1000 ms (unpaused, not ended, playbackRate=1.0)"] --> CHECK{"Playhead Frozen?"}
-  CHECK -- "No" --> RESET["Reset stallCount = 0; clear recoveryAttempts after 10 healthy ticks"]
-  CHECK -- "Yes" --> INC["Increment stallCount"]
-  INC --> TRIG{"Initial >= 18s OR Playing >= 8s?"}
-  TRIG -- "No" --> POLL
-  TRIG -- "Yes" --> STEP1["Attempt 1: Soft Nudge (if >= 1.5s buffered ahead, play)"]
-  STEP1 --> RECOVER1{"Stream Resumes?"}
-  RECOVER1 -- "Yes" --> RESET
-  RECOVER1 -- "No (next trigger)" --> STEP2["Attempt 2: DnsService.getBypassStreamUrl(url, 1) + Engine Hot-Swap"]
-  STEP2 --> RECOVER2{"Stream Resumes?"}
-  RECOVER2 -- "Yes" --> RESET
-  RECOVER2 -- "No (next trigger)" --> STEP3["Attempt 3: DnsService.getBypassStreamUrl(url, 2) Direct IPv4 Bypass + Hard Reload"]
-  STEP3 --> RECOVER3{"Attempts > maxRecoveryAttempts (default 3)?"}
-  RECOVER3 -- "Yes" --> FAIL["handleWatchdogFailure(): teardownActiveMedia() + surface error overlay (manual Retry / Backup)"]
+  CHECK -- "No" --> RESUME["Reset stallCount = 0; clear buffering -> 'playing'"]
+  CHECK -- "Yes" --> INC["Increment stallCount; check networkState===2 or buffer growth"]
+  INC --> BUF{"Playing & stallCount >= 2?"}
+  BUF -- "Yes" --> SHOWBUF["Emit 'buffering' pill calmly"]
+  BUF -- "No" --> POLL
+  SHOWBUF --> NUDGE{"stallCount >= 8?"}
+  NUDGE -- "No" --> POLL
+  NUDGE -- "Yes" --> GENTLE["executeGentleNudge(): nudge +0.4s if buffered ahead, or hls.startLoad() if network idle — NEVER reload or hot-swap"]
+  GENTLE --> POLL
 ```
 
-> **Memory & Stability Protection:** Stream failures never trigger automatic background full-playlist reloads or runaway 3.5s channel auto-advancing; `handleWatchdogFailure()` immediately tears down failed decoders/MSE buffers to prevent LG webOS OOM restarts and leaves manual **Retry**, **Backup**, and **Refresh Portal** controls on screen.
+> **Memory & Stability Protection:** Slow links and buffering stalls never tear down `<video>`, hot-swap `Native HTML5` → `hls.js`, reload the stream from the beginning, or trigger automatic full-playlist reloads. Genuine fatal media errors (`video.error`, `NotSupportedError`, fatal manifest errors) still flow through `triggerFallback()`, and `handleWatchdogFailure()` immediately tears down failed decoders/MSE buffers to prevent LG webOS OOM restarts while leaving manual **Retry**, **Backup**, and **Refresh Portal** controls on screen.
 
 ### Smooth 1.0x Buffer Management (`PlaybackEngine.ts`)
 

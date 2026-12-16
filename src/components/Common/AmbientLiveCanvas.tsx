@@ -1,10 +1,12 @@
 import React, { useEffect, useRef } from 'react';
-import { AppSettings, Channel } from '../../types/iptv';
+import { AppSettings, Channel, PlaylistSource } from '../../types/iptv';
 import { PlaybackEngine } from '../../services/PlaybackEngine';
+import { JsonPortalService } from '../../services/JsonPortalService';
 import { isRadioStreamChannel } from '../Player/RadioStageView';
 
 interface AmbientLiveCanvasProps {
   channel: Channel | null;
+  playlists?: PlaylistSource[];
   settings: AppSettings;
   enabled: boolean;
 }
@@ -15,6 +17,7 @@ interface AmbientLiveCanvasProps {
  */
 export const AmbientLiveCanvas: React.FC<AmbientLiveCanvasProps> = React.memo(({
   channel,
+  playlists,
   settings,
   enabled,
 }) => {
@@ -47,10 +50,11 @@ export const AmbientLiveCanvas: React.FC<AmbientLiveCanvasProps> = React.memo(({
     videoEl.muted = true;
     videoEl.volume = 0;
 
+    const effectiveHeaders = JsonPortalService.resolveEffectiveChannelHeaders(channel, playlists);
     void engine.loadStream(
       channel.streamUrl,
       undefined,
-      channel.streamHeaders,
+      effectiveHeaders,
       { isAudioOnly: false }
     );
 

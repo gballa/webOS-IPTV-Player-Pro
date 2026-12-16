@@ -613,14 +613,14 @@ export default function App() {
   );
 
   const ALL_TABS: { id: AppTab; title: string; num: number }[] = useMemo(() => [
-    { id: 'home', title: 'Home', num: 1 },
-    { id: 'live', title: 'Live TV', num: 2 },
-    { id: 'epg', title: 'TV Guide (EPG)', num: 3 },
-    { id: 'vod', title: 'Movies', num: 4 },
-    { id: 'series', title: 'Series', num: 5 },
-    { id: 'favorites', title: 'Favorites', num: 6 },
-    { id: 'settings', title: 'Settings', num: 7 },
-  ], []);
+    { id: 'home', title: t('nav.home'), num: 1 },
+    { id: 'live', title: t('nav.live'), num: 2 },
+    { id: 'epg', title: t('epg.title'), num: 3 },
+    { id: 'vod', title: t('nav.vod'), num: 4 },
+    { id: 'series', title: t('nav.series'), num: 5 },
+    { id: 'favorites', title: t('live.favorites'), num: 6 },
+    { id: 'settings', title: t('nav.settings'), num: 7 },
+  ], [t]);
 
   const handleCycleTab = useCallback((direction: 'next' | 'prev') => {
     setActiveTab((curr) => {
@@ -1653,6 +1653,7 @@ export default function App() {
         <Suspense fallback={<LoadingScreen variant="view" message={t('loader.loadingView')} />}>
           <MultiViewPlayer
             channels={safePublicChannels}
+            playlists={playlists}
             initialPrimaryChannel={currentChannel}
             settings={settings}
             onPromoteChannel={(ch) => {
@@ -1667,6 +1668,7 @@ export default function App() {
           {settings.homeLayout === 'classic' && (
             <AmbientLiveCanvas
               channel={currentChannel}
+              playlists={playlists}
               settings={settings}
               enabled={
                 settings.showLivePreview &&

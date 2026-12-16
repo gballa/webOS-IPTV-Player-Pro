@@ -1100,17 +1100,17 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                     ? 'bg-[var(--tv-accent)] text-black border-white font-black'
                     : 'bg-[#0e111a] hover:bg-white/10 text-zinc-200 border-white/10'
                 }`}
-                title={viewMode === 'grid' ? 'Switch to 1-Column List' : 'Switch to Poster Grid'}
+                title={viewMode === 'grid' ? t('vod.switchToList') : t('vod.switchToGrid')}
               >
                 {viewMode === 'grid' ? (
                   <>
                     <LayoutGrid className="w-4 h-4 shrink-0" />
-                    <span className="hidden sm:inline">Grid</span>
+                    <span className="hidden sm:inline">{t('vod.viewGrid')}</span>
                   </>
                 ) : (
                   <>
                     <List className="w-4 h-4 shrink-0" />
-                    <span className="hidden sm:inline">List</span>
+                    <span className="hidden sm:inline">{t('vod.viewList')}</span>
                   </>
                 )}
               </button>
@@ -1233,7 +1233,7 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-2 text-xs font-bold text-zinc-400">
                           <span className="px-2 py-0.5 rounded bg-[var(--tv-accent-subtle)] text-[var(--tv-accent)] uppercase font-black">
-                            {stageItem.type === 'series' ? 'Series' : 'Cinema'}
+                            {stageItem.type === 'series' ? t('vod.badgeSeries') : t('vod.badgeCinema')}
                           </span>
                           {stageItem.year && <span>{stageItem.year}</span>}
                           {(stageItem.group || stageItem.genre) && (
@@ -1266,7 +1266,7 @@ export const VodBrowser: React.FC<VodBrowserProps> = React.memo(
                         className="shrink-0 px-4 py-2.5 rounded-xl bg-[var(--tv-accent)] text-black font-black text-xs flex items-center gap-1.5 cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5 fill-black" />
-                        <span>{stagePct > 0 ? 'Resume' : 'Play Now'}</span>
+                        <span>{stagePct > 0 ? t('vod.resume') : t('vod.playNow')}</span>
                       </button>
                     </div>
                   );

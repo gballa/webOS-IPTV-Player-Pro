@@ -178,11 +178,11 @@ export const SpatialRail: React.FC<SpatialRailProps> = React.memo(({
           <button
             type="button"
             onClick={onOpenMultiView}
-            title="2-Ch Multi-View"
+            title={t('home.multiViewBtn')}
             className="tv-focusable h-11 px-3 rounded-xl flex items-center gap-3 text-emerald-300 hover:text-white hover:bg-emerald-500/15 font-semibold transition-colors cursor-pointer overflow-hidden"
           >
             <Columns2 className="w-5 h-5 shrink-0" />
-            {isExpanded && <span className="text-sm truncate flex-1 text-left">Multi-View</span>}
+            {isExpanded && <span className="text-sm truncate flex-1 text-left">{t('nav.multiView')}</span>}
           </button>
         )}
       </nav>
@@ -213,11 +213,11 @@ export const SpatialRail: React.FC<SpatialRailProps> = React.memo(({
           <button
             type="button"
             onClick={onOpenQrModal}
-            title="QR Remote"
+            title={t('nav.qrRemote')}
             className="tv-focusable w-full h-11 px-3 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10 flex items-center gap-3 transition-colors cursor-pointer overflow-hidden"
           >
             <TvQrIcon className="w-5 h-5 shrink-0" />
-            {isExpanded && <span className="text-sm font-semibold truncate">QR Remote</span>}
+            {isExpanded && <span className="text-sm font-semibold truncate">{t('nav.qrRemote')}</span>}
           </button>
         )}
 

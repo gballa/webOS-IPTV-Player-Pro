@@ -1488,8 +1488,7 @@ function resolveProxyContextFromQuery(queryParams, reqHeaders) {
     decodedCtx &&
     (!session || (ctxOriginUrl && session.originUrl && session.originUrl !== ctxOriginUrl))
   ) {
-    const useExplicitSid =
-      !session && sidParam && (!ctxOriginUrl || !decodedCtx.originUrl) ? sidParam : undefined;
+    const useExplicitSid = !session && sidParam ? sidParam : undefined;
     const newSid = registerSession({
       sid: useExplicitSid,
       headers: decodedCtx.headers,
@@ -1746,7 +1745,9 @@ function handleStreamProxyRequest(req, res, options) {
       };
 
       if (isHttps) {
-        reqOptions.servername = currentUrlObj.hostname;
+        if (!net.isIP(currentUrlObj.hostname)) {
+          reqOptions.servername = currentUrlObj.hostname;
+        }
         reqOptions.rejectUnauthorized = !transport.allowPermissiveTls;
         if (HAS_MIN_TLS_OPTION && !transport.allowPermissiveTls) {
           reqOptions.minVersion = 'TLSv1.2';
@@ -2278,7 +2279,9 @@ function handleJsonBootstrapRequest(req, res) {
           };
 
           if (isHttps) {
-            reqOptions.servername = currentUrlObj.hostname;
+            if (!net.isIP(currentUrlObj.hostname)) {
+              reqOptions.servername = currentUrlObj.hostname;
+            }
             reqOptions.rejectUnauthorized = !transport.allowPermissiveTls;
             if (HAS_MIN_TLS_OPTION && !transport.allowPermissiveTls) {
               reqOptions.minVersion = 'TLSv1.2';

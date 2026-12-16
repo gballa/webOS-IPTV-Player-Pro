@@ -870,7 +870,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               className="tv-focusable px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold flex items-center space-x-1.5 cursor-pointer shrink-0"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>Play Anyway</span>
+              <span>{t('player.playAnyway')}</span>
             </button>
             <button
               ref={!backupChannel ? primaryRecoveryBtnRef : undefined}

@@ -517,7 +517,7 @@ test('UI & webOS CSS invariants hold across VirtualList, OSD, VideoPlayer, Chann
   // ChannelBrowser: no ChevronRight, click-only preview via activePlayingChannel, 4-pane nav & Blue Move mode
   assert.equal(/\bChevronRight\b/.test(browserSrc), false);
   assert.equal(browserSrc.includes('const previewChannel = activePlayingChannel || null;'), true);
-  assert.equal(browserSrc.includes('Select a channel to start watching'), true);
+  assert.equal(browserSrc.includes("t('live.selectChannelToWatch')"), true);
   assert.equal(browserSrc.includes("Save Position' : 'Move'"), true);
 
   // CSS: GPU-safe focus selector preserved, zero backdrop-blur, zero transition-all
@@ -534,7 +534,7 @@ test('UI & webOS CSS invariants hold across VirtualList, OSD, VideoPlayer, Chann
   assert.equal(/transition-all|transition:\s*all\b/.test(pickerSrc), false);
   assert.equal(/\b(TODO|FIXME)\b/.test(pickerSrc), false);
   assert.equal(pickerSrc.includes('event.stopPropagation?.()'), true);
-  assert.equal(browserSrc.includes('No Program Guide'), true);
+  assert.equal(browserSrc.includes("t('live.noProgramGuide')"), true);
 });
 
 test('isGenuineEpgProgram and buildTodaySchedule reject synthetic prog-gen/Block entries and build clean Now/Next slots', () => {
@@ -917,7 +917,7 @@ test('EpgGuide isGenuineGuideProgram & filterGenuineEpgPrograms purge synthetic 
   assert.equal(playerSrc.includes('isZapBannerVisible'), true);
   assert.equal(playerSrc.includes('triggerZapBanner'), true);
   assert.equal(/\bChevronRight\b/.test(epgSrc), false);
-  assert.equal(epgSrc.includes('No Program Guide'), true);
+  assert.equal(epgSrc.includes("t('live.noProgramGuide')"), true);
 });
 
 test('RadioStageView helpers, 4 distinct radio layouts, StorageService radioInterface persistence, and CSS hygiene', (t) => {
@@ -1137,4 +1137,156 @@ test('ChannelBrowser preserves last selected category and channel cursor instead
   });
   assert.equal(fallback.selectedGroup, 'ALL');
   assert.equal(fallback.focusedIndex, 0);
+});
+
+test('PlaybackEngine calm-buffering watchdog surfaces buffering without reloading or tearing down stream', async (t) => {
+  const prevSetInterval = globalThis.setInterval;
+  const prevClearInterval = globalThis.clearInterval;
+  const intervalFns: Array<() => void> = [];
+  (globalThis as any).setInterval = (fn: () => void) => {
+    intervalFns.push(fn);
+    return intervalFns.length;
+  };
+  (globalThis as any).clearInterval = () => {};
+  t.after(() => {
+    globalThis.setInterval = prevSetInterval;
+    globalThis.clearInterval = prevClearInterval;
+  });
+
+  const statuses: PlaybackStatus[] = [];
+  let removeSrcCalls = 0;
+  let loadCalls = 0;
+  let playCalls = 0;
+  let currentSrc = '';
+  const listeners = new Map<string, Array<() => void>>();
+
+  const mockVideo: any = {
+    paused: false,
+    ended: false,
+    playbackRate: 1.0,
+    currentTime: 0,
+    networkState: 2, // NETWORK_LOADING
+    error: null,
+    buffered: {
+      length: 1,
+      start: () => 0,
+      end: () => 1.0,
+    },
+    get src() {
+      return currentSrc;
+    },
+    set src(v: string) {
+      currentSrc = v;
+    },
+    get currentSrc() {
+      return currentSrc;
+    },
+    canPlayType: (mime: string) => (mime.includes('mpegurl') ? 'maybe' : ''),
+    hasAttribute: (attr: string) => attr === 'src' && Boolean(currentSrc),
+    getAttribute: (attr: string) => (attr === 'src' ? currentSrc : null),
+    removeAttribute: (attr: string) => {
+      if (attr === 'src') {
+        removeSrcCalls++;
+        currentSrc = '';
+      }
+    },
+    load: () => {
+      loadCalls++;
+    },
+    pause: () => {},
+    play: () => {
+      playCalls++;
+      return Promise.resolve();
+    },
+    addEventListener: (type: string, cb: () => void) => {
+      const arr = listeners.get(type) || [];
+      arr.push(cb);
+      listeners.set(type, arr);
+    },
+    removeEventListener: () => {},
+  };
+
+  const engine = new PlaybackEngine(
+    {
+      onStatusChange: (status) => {
+        statuses.push(status);
+      },
+    },
+    { playerEngine: 'native', maxRecoveryAttempts: 3 }
+  );
+  engine.attachVideo(mockVideo);
+  await engine.loadStream('http://example.com/live/channel.m3u8', 'native');
+
+  const watchdogTick = intervalFns[intervalFns.length - 1];
+  assert.ok(watchdogTick, 'Watchdog interval should be registered');
+
+  // Record baseline teardown counters after initial load
+  const initialRemoveSrc = removeSrcCalls;
+  const initialLoadCalls = loadCalls;
+  const initialSrc = currentSrc;
+  assert.ok(initialSrc.includes('channel.m3u8'));
+
+  // 1. Playback starts and advances
+  mockVideo.currentTime = 0.0;
+  watchdogTick();
+  mockVideo.currentTime = 1.0;
+  watchdogTick();
+  mockVideo.currentTime = 2.0;
+  watchdogTick();
+
+  // 2. Playhead freezes for 25 seconds while network is actively buffering (networkState === 2)
+  for (let sec = 0; sec < 25; sec++) {
+    watchdogTick();
+  }
+
+  assert.equal(statuses.includes('buffering'), true, 'Watchdog must surface calm buffering state after 2s');
+  assert.equal(statuses.includes('error'), false, 'Buffering must never escalate to error');
+  assert.equal(removeSrcCalls, initialRemoveSrc, 'Buffering must never tear down video src');
+  assert.equal(loadCalls, initialLoadCalls, 'Buffering must never hard-reload video');
+  assert.equal(currentSrc, initialSrc, 'Stream URL must stay intact during buffering');
+
+  // 3. Playhead advances again -> status calmly returns to 'playing'
+  mockVideo.currentTime = 3.0;
+  watchdogTick();
+  assert.equal(statuses[statuses.length - 1], 'playing', 'Status must return to playing when frames resume');
+  assert.ok(playCalls >= 1);
+
+  engine.destroy();
+});
+
+test('All 10 i18n locales maintain 100% key parity, non-empty strings, and matching placeholders', async () => {
+  const { en } = await import('../src/i18n/locales/en');
+  const localeLoaders = {
+    sq: () => import('../src/i18n/locales/sq').then((m) => m.sq),
+    de: () => import('../src/i18n/locales/de').then((m) => m.de),
+    fr: () => import('../src/i18n/locales/fr').then((m) => m.fr),
+    es: () => import('../src/i18n/locales/es').then((m) => m.es),
+    el: () => import('../src/i18n/locales/el').then((m) => m.el),
+    cs: () => import('../src/i18n/locales/cs').then((m) => m.cs),
+    da: () => import('../src/i18n/locales/da').then((m) => m.da),
+    fi: () => import('../src/i18n/locales/fi').then((m) => m.fi),
+    pl: () => import('../src/i18n/locales/pl').then((m) => m.pl),
+  };
+
+  const enKeys = Object.keys(en) as Array<keyof typeof en>;
+  const extractPlaceholders = (text: string) =>
+    [...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
+
+  for (const [code, load] of Object.entries(localeLoaders)) {
+    const dict = await load();
+    const missing = enKeys.filter((k) => !(k in dict));
+    const empty = enKeys.filter((k) => !String(dict[k] || '').trim());
+    assert.deepEqual(missing, [], `Locale ${code} is missing keys`);
+    assert.deepEqual(empty, [], `Locale ${code} has empty translations`);
+
+    for (const k of enKeys) {
+      const enVars = extractPlaceholders(en[k]);
+      const locVars = extractPlaceholders(dict[k]);
+      assert.deepEqual(
+        locVars,
+        enVars,
+        `Locale ${code} key "${k}" placeholder mismatch: expected ${JSON.stringify(enVars)}, got ${JSON.stringify(locVars)}`
+      );
+    }
+  }
 });
